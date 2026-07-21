@@ -77,7 +77,7 @@ npm install
 npm run dev               # http://localhost:5173
 ```
 
-Log in with the seeded admin (default `admin@company.com` / `admin1234` — change it after
+Log in with the seeded admin (default `admin` / `pass1234` — change it after
 first login via **Settings**).
 
 ### 3. Connect ActivityWatch
