@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #0b1020;
+  --color-panel: #141b30;
+  --color-panel-2: #1b2440;
+  --color-border: #26314f;
+  --color-ink: #e8ecf5;
+  --color-muted: #8a93ab;
+  --color-brand: #6366f1;
+  --color-brand-2: #22d3ee;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold text-white
+      transition disabled:cursor-not-allowed disabled:opacity-50;
+    background-image: linear-gradient(135deg, var(--color-brand), var(--color-brand-2));
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-[var(--color-border)]
+      bg-[var(--color-panel-2)] px-4 py-2 text-sm font-semibold text-[var(--color-ink)] transition
+      hover:border-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-panel-2)] px-3 py-2
+      text-sm text-[var(--color-ink)] outline-none placeholder:text-[var(--color-muted)]
+      focus:border-[var(--color-brand)];
+  }
+
+  .tag {
+    @apply inline-flex items-center rounded-md border border-[var(--color-border)] bg-[var(--color-panel-2)]
+      px-2 py-0.5 text-xs text-[var(--color-muted)];
+  }
+}

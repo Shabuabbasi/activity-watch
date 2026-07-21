@@ -1,0 +1,77 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { useActivityFeed } from "../lib/socket";
+import { formatDuration, timeAgo } from "../lib/format";
+import type { ActivityEvent } from "../lib/types";
+import { SectionCard, EmptyState, Badge } from "./ui";
+import { DomainLink } from "./DomainLink";
+
+function eventLabel(event: ActivityEvent): string {
+  if (event.data?.app) return event.data.app;
+  if (event.data?.status) return event.data.status === "afk" ? "Away (AFK)" : "Active";
+  if (event.data?.title) return event.data.title;
+  return event.client;
+}
+
+export function LiveFeed({
+  loadPath,
+  initial = [],
+  showHost = false,
+  title = "Live activity",
+}: {
+  loadPath?: string;
+  initial?: ActivityEvent[];
+  showHost?: boolean;
+  title?: string;
+}) {
+  const [events, setEvents] = useState<ActivityEvent[]>(initial);
+
+  useEffect(() => {
+    if (!loadPath) return;
+    let cancelled = false;
+    api
+      .get<ActivityEvent[]>(loadPath)
+      .then((data) => !cancelled && setEvents(data))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [loadPath]);
+
+  useActivityFeed((event) => {
+    setEvents((current) => [event, ...current.filter((e) => e._id !== event._id)].slice(0, 100));
+  });
+
+  return (
+    <SectionCard title={title} action={<Badge tone="online">live</Badge>}>
+      {events.length === 0 ? (
+        <EmptyState>No activity yet.</EmptyState>
+      ) : (
+        <ul className="max-h-[420px] divide-y divide-[var(--color-border)] overflow-y-auto">
+          {events.map((event) => (
+            <li key={event._id} className="py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="truncate text-sm font-medium" title={event.data?.title || ""}>
+                  {eventLabel(event)}
+                </span>
+                <span className="shrink-0 text-xs text-[var(--color-muted)]">
+                  {timeAgo(event.eventTimestamp)}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--color-muted)]">
+                {showHost && <span className="tag">{event.hostname}</span>}
+                {event.data?.domain && <DomainLink domain={event.data.domain} />}
+                {event.data?.title && event.data?.app && (
+                  <span className="truncate">{event.data.title}</span>
+                )}
+                {event.duration ? (
+                  <span className="ml-auto text-[var(--color-brand-2)]">{formatDuration(event.duration)}</span>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </SectionCard>
+  );
+}

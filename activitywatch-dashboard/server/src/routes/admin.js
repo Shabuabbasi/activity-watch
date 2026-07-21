@@ -1,0 +1,242 @@
+import { Router } from "express";
+import mongoose from "mongoose";
+import { z } from "zod";
+import { User } from "../models/User.js";
+import { Device } from "../models/Device.js";
+import { ActivityEvent } from "../models/ActivityEvent.js";
+import { Category } from "../models/Category.js";
+import { recordAudit } from "../models/AuditLog.js";
+import { hashPassword } from "../utils/password.js";
+import { resolveRange } from "../utils/time.js";
+import { requireAuth } from "../middleware/auth.js";
+import { requireRole } from "../middleware/rbac.js";
+import { validate } from "../middleware/validate.js";
+import { ApiError } from "../middleware/error.js";
+import { buildAdminDashboard, buildEmployeeDashboard, isOnline, sanitizeEvents } from "../services/summaryService.js";
+import { buildMatch, getRecentEvents } from "../services/activityService.js";
+
+export const adminRouter = Router();
+
+adminRouter.use(requireAuth, requireRole("admin"));
+
+const rangeSchema = z.object({
+  period: z.enum(["day", "week", "month"]).optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+});
+
+const createUserSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(8),
+  name: z.string().min(1),
+  role: z.enum(["admin", "employee"]).default("employee"),
+});
+
+const updateUserSchema = z.object({
+  name: z.string().min(1).optional(),
+  role: z.enum(["admin", "employee"]).optional(),
+  status: z.enum(["active", "disabled"]).optional(),
+  password: z.string().min(8).optional(),
+  permissions: z.object({ canViewFullUrls: z.boolean() }).partial().optional(),
+});
+
+const assignSchema = z.object({
+  userId: z.string().nullable(),
+});
+
+function assertObjectId(id) {
+  if (!mongoose.isValidObjectId(id)) throw new ApiError(400, "Invalid id");
+}
+
+// --- Dashboard ---------------------------------------------------------------
+
+adminRouter.get("/dashboard", validate(rangeSchema, "query"), async (req, res, next) => {
+  try {
+    const { from, to } = resolveRange(req.validatedQuery);
+    res.json(await buildAdminDashboard({ from, to }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- User management ---------------------------------------------------------
+
+adminRouter.get("/users", async (_req, res, next) => {
+  try {
+    const [users, devices] = await Promise.all([
+      User.find().sort({ createdAt: -1 }).lean(),
+      Device.find().select("assignedUserId lastSeen hostname").lean(),
+    ]);
+    const devicesByUser = new Map();
+    for (const d of devices) {
+      if (!d.assignedUserId) continue;
+      const key = String(d.assignedUserId);
+      devicesByUser.set(key, [...(devicesByUser.get(key) || []), d]);
+    }
+    res.json(
+      users.map((u) => {
+        const owned = devicesByUser.get(String(u._id)) || [];
+        return {
+          id: u._id,
+          email: u.email,
+          name: u.name,
+          role: u.role,
+          status: u.status,
+          permissions: u.permissions,
+          lastLoginAt: u.lastLoginAt,
+          deviceCount: owned.length,
+          online: owned.some((d) => isOnline(d.lastSeen)),
+        };
+      })
+    );
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.post("/users", validate(createUserSchema), async (req, res, next) => {
+  try {
+    const { email, password, name, role } = req.body;
+    const user = await User.create({
+      email: email.toLowerCase(),
+      name,
+      role,
+      passwordHash: await hashPassword(password),
+    });
+    recordAudit({ userId: req.auth.id, action: "user.create", req, meta: { targetId: user._id, role } });
+    res.status(201).json(user.toSafeJSON());
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.get("/users/:id", async (req, res, next) => {
+  try {
+    assertObjectId(req.params.id);
+    const user = await User.findById(req.params.id);
+    if (!user) throw new ApiError(404, "User not found");
+    const devices = await Device.find({ assignedUserId: user._id }).lean();
+    res.json({ ...user.toSafeJSON(), devices });
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.patch("/users/:id", validate(updateUserSchema), async (req, res, next) => {
+  try {
+    assertObjectId(req.params.id);
+    const update = { ...req.body };
+    if (update.password) {
+      update.passwordHash = await hashPassword(update.password);
+      delete update.password;
+    }
+    const user = await User.findByIdAndUpdate(req.params.id, update, { returnDocument: "after" });
+    if (!user) throw new ApiError(404, "User not found");
+    recordAudit({ userId: req.auth.id, action: "user.update", req, meta: { targetId: user._id, fields: Object.keys(req.body) } });
+    res.json(user.toSafeJSON());
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- Per-employee activity (admin view) --------------------------------------
+
+adminRouter.get("/users/:id/dashboard", validate(rangeSchema, "query"), async (req, res, next) => {
+  try {
+    assertObjectId(req.params.id);
+    const { from, to } = resolveRange(req.validatedQuery);
+    res.json(await buildEmployeeDashboard({ userId: req.params.id, from, to, canViewFullUrls: false }));
+  } catch (error) {
+    next(error);
+  }
+});
+
+adminRouter.get("/users/:id/activity", validate(rangeSchema, "query"), async (req, res, next) => {
+  try {
+    assertObjectId(req.params.id);
+    const { from, to } = resolveRange(req.validatedQuery);
+    const events = await getRecentEvents(buildMatch({ userId: req.params.id, from, to }), 200);
+    res.json(sanitizeEvents(events, false));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- Device management -------------------------------------------------------
+
+adminRouter.get("/devices", async (_req, res, next) => {
+  try {
+    const devices = await Device.find().sort({ lastSeen: -1 }).populate("assignedUserId", "name email").lean();
+    res.json(
+      devices.map((d) => ({
+        hostname: d.hostname,
+        clients: d.clients,
+        events: d.eventCount,
+        totalDuration: d.totalDuration,
+        firstSeen: d.firstSeen,
+        lastSeen: d.lastSeen,
+        online: isOnline(d.lastSeen),
+        assignedTo: d.assignedUserId ? { id: d.assignedUserId._id, name: d.assignedUserId.name, email: d.assignedUserId.email } : null,
+      }))
+    );
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Assign (or unassign) a device to an employee and backfill historical events so
+// past activity from this machine attaches to the employee.
+adminRouter.post("/devices/:hostname/assign", validate(assignSchema), async (req, res, next) => {
+  try {
+    const { userId } = req.body;
+    if (userId) {
+      assertObjectId(userId);
+      const user = await User.findById(userId);
+      if (!user) throw new ApiError(404, "User not found");
+    }
+
+    const device = await Device.findOneAndUpdate(
+      { hostname: req.params.hostname },
+      { assignedUserId: userId || null },
+      { returnDocument: "after" }
+    );
+    if (!device) throw new ApiError(404, "Device not found");
+
+    await ActivityEvent.updateMany({ hostname: req.params.hostname }, { userId: userId || null });
+    recordAudit({ userId: req.auth.id, action: "device.assign", req, meta: { hostname: req.params.hostname, userId } });
+
+    res.json({ ok: true, hostname: device.hostname, assignedUserId: device.assignedUserId });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// --- Productivity categories (optional overrides) ----------------------------
+
+adminRouter.get("/categories", async (_req, res, next) => {
+  try {
+    res.json(await Category.find().sort({ kind: 1, match: 1 }).lean());
+  } catch (error) {
+    next(error);
+  }
+});
+
+const categorySchema = z.object({
+  match: z.string().min(1),
+  kind: z.enum(["app", "domain"]),
+  category: z.enum(["productive", "neutral", "distracting"]),
+});
+
+adminRouter.post("/categories", validate(categorySchema), async (req, res, next) => {
+  try {
+    const { match, kind, category } = req.body;
+    const doc = await Category.findOneAndUpdate(
+      { match: match.toLowerCase(), kind },
+      { category },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
+    );
+    res.status(201).json(doc);
+  } catch (error) {
+    next(error);
+  }
+});
