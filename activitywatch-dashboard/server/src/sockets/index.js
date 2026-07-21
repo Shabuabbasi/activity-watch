@@ -1,0 +1,44 @@
+import { Server } from "socket.io";
+import { env } from "../config/env.js";
+import { verifyAccessToken } from "../utils/jwt.js";
+import { Session } from "../models/Session.js";
+import { sanitizeEvents } from "../services/summaryService.js";
+
+let io = null;
+
+// Authenticated Socket.io server. Each client joins a personal room and, if an
+// admin, the shared "admins" room. Activity is fanned out to the owning employee
+// and to admins only.
+export function initSockets(httpServer) {
+  io = new Server(httpServer, { cors: { origin: env.clientOrigin } });
+
+  io.use(async (socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token;
+      if (!token) return next(new Error("Authentication required"));
+      const payload = verifyAccessToken(token);
+      const session = await Session.findById(payload.jti);
+      if (!session) return next(new Error("Session revoked"));
+      socket.data.userId = payload.sub;
+      socket.data.role = payload.role;
+      next();
+    } catch {
+      next(new Error("Authentication failed"));
+    }
+  });
+
+  io.on("connection", (socket) => {
+    socket.join(`user:${socket.data.userId}`);
+    if (socket.data.role === "admin") socket.join("admins");
+  });
+
+  return io;
+}
+
+// Broadcast an ingested event to its owner and to admins (URLs redacted).
+export function emitActivity(eventDoc) {
+  if (!io) return;
+  const [safe] = sanitizeEvents([eventDoc], false);
+  io.to("admins").emit("activity-event", safe);
+  if (eventDoc.userId) io.to(`user:${eventDoc.userId}`).emit("activity-event", safe);
+}
