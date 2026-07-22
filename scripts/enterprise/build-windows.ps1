@@ -82,7 +82,8 @@ echo "==> Python: $(python --version)"
 echo "==> Poetry: $(command -v poetry) ($(poetry --version))"
 git submodule update --init --recursive
 # Do NOT install poetry into .venv
-pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
+# Use python -m pip (bare `pip install -U pip` fails on Windows).
+python -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
 
 export SKIP_SERVER_RUST="${SKIP_SERVER_RUST:-true}"
 mkdir -p aw-server/aw_server/static
