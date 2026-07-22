@@ -1,7 +1,7 @@
 # Build Sterlings Works Windows desktop agent (.zip + setup.exe)
 #
 # Trigger: Actions → "Enterprise Windows Agent" → Run workflow
-# Or push to a branch and run manually.
+# Use branch: github_workflow/update-fix (or any branch with this workflow)
 #
 # Artifacts: sterlingsworks-agent-setup.exe + activitywatch-*-windows-*.zip
 
@@ -40,6 +40,10 @@ jobs:
       BACKEND_URL: ${{ github.event.inputs.backend_url }}
       PIP_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
       PIP_BUILD_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
+      # Keep pip uninstall temp on the workspace drive (avoids WinError 17).
+      TEMP: ${{ github.workspace }}/.tmp
+      TMP: ${{ github.workspace }}/.tmp
+      TMPDIR: ${{ github.workspace }}/.tmp
 
     steps:
       - uses: actions/checkout@v4
@@ -57,11 +61,17 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install Inno Setup + Poetry
+      - name: Install Inno Setup + Poetry (system Python only)
         run: |
+          mkdir -p "$TEMP"
           choco install innosetup -y
           python -m pip install -U pip
+          # Install poetry on the runner Python — NOT into the project venv.
+          # If poetry lives in the venv it loads charset-normalizer.pyd and Windows
+          # locks the file, so later poetry install cannot downgrade it.
           python -m pip install 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25'
+          poetry --version
+          poetry config virtualenvs.create false
 
       - name: Create aw-server static placeholder
         run: |
@@ -72,49 +82,31 @@ jobs:
           </body></html>
           EOF
 
-      # Windows pip uninstall of .pyd files fails when TEMP is on another drive
-      # (WinError 17 / Access denied). Keep temp on the workspace drive.
       - name: Build
         run: |
-          export TEMP="$(pwd)/.tmp"
-          export TMP="$TEMP"
-          export TMPDIR="$TEMP"
           mkdir -p "$TEMP"
-
           python -m venv .venv
+          # shellcheck disable=SC1091
           source .venv/Scripts/activate
-          poetry config virtualenvs.create false
-          pip install 'setuptools>=78.1.1,<81' 'poetry>=1.8,<2'
-
-          # Poetry pulls newer charset-normalizer; aw-client lock wants 3.4.0.
-          # Pre-pin lock versions so poetry install does not replace locked .pyds.
-          pip install --force-reinstall --no-cache-dir \
-            'charset-normalizer==3.4.0' \
-            'urllib3==2.2.3' \
-            'certifi==2024.8.30' \
-            'idna==3.10' \
-            'packaging==24.1' \
-            'platformdirs==3.10.0' \
-            'tomlkit==0.13.2'
-
+          echo "==> Python: $(python --version)"
+          echo "==> Poetry: $(command -v poetry) ($(poetry --version))"
+          # Do NOT pip-install poetry into .venv
+          pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
           make build SKIP_SERVER_RUST=true
 
       - name: Package (zip + setup)
         run: |
-          export TEMP="$(pwd)/.tmp"
-          export TMP="$TEMP"
-          export TMPDIR="$TEMP"
+          mkdir -p "$TEMP"
+          # shellcheck disable=SC1091
           source .venv/Scripts/activate
-          # Ensure static exists for aw-server.spec
           mkdir -p aw-server/aw_server/static
           test -f aw-server/aw_server/static/index.html || echo '<html></html>' > aw-server/aw_server/static/index.html
           make package SKIP_SERVER_RUST=true
 
       - name: Ensure aw-server in dist (fallback)
         run: |
-          export TEMP="$(pwd)/.tmp"
-          export TMP="$TEMP"
-          export TMPDIR="$TEMP"
+          mkdir -p "$TEMP"
+          # shellcheck disable=SC1091
           source .venv/Scripts/activate
           if [ ! -f dist/activitywatch/aw-server/aw-server.exe ] && [ ! -f dist/activitywatch/aw-server/aw-server ]; then
             echo "aw-server missing from package — building with pyinstaller directly"
