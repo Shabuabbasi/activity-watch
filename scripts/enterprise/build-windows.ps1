@@ -57,6 +57,14 @@ $env:SKIP_SERVER_RUST = if ($env:SKIP_SERVER_RUST) { $env:SKIP_SERVER_RUST } els
 $buildScript = @'
 set -euo pipefail
 cd "$(pwd)"
+
+# Keep pip temp on the same drive as the venv so Windows can replace .pyd files
+# (avoids WinError 17 / Access denied when TEMP is on another drive).
+export TEMP="$(pwd)/.tmp"
+export TMP="$TEMP"
+export TMPDIR="$TEMP"
+mkdir -p "$TEMP"
+
 if [ ! -d .venv ]; then
   python -m venv .venv || py -3 -m venv .venv
 fi
@@ -68,6 +76,18 @@ pip install -U pip 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=2
 export PIP_CONSTRAINT="$(pwd)/scripts/enterprise/pip-constraints.txt"
 export PIP_BUILD_CONSTRAINT="$PIP_CONSTRAINT"
 poetry config virtualenvs.create false
+
+# Poetry pulls newer charset-normalizer; aw-client lock wants 3.4.0.
+# Pre-pin so poetry install does not replace locked .pyds mid-build.
+pip install --force-reinstall --no-cache-dir \
+  'charset-normalizer==3.4.0' \
+  'urllib3==2.2.3' \
+  'certifi==2024.8.30' \
+  'idna==3.10' \
+  'packaging==24.1' \
+  'platformdirs==3.10.0' \
+  'tomlkit==0.13.2'
+
 export SKIP_SERVER_RUST="${SKIP_SERVER_RUST:-true}"
 mkdir -p aw-server/aw_server/static
 if [ ! -f aw-server/aw_server/static/index.html ]; then
