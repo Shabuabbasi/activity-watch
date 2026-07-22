@@ -23,8 +23,8 @@ export const env = {
 
   // Bootstrap admin created by `npm run seed` when it does not already exist.
   seedAdmin: {
-    email: process.env.SEED_ADMIN_EMAIL || "admin@company.com",
-    password: process.env.SEED_ADMIN_PASSWORD || "admin1234",
+    email: process.env.SEED_ADMIN_EMAIL || "admin@sterlingsworks.com",
+    password: process.env.SEED_ADMIN_PASSWORD || "password1234",
     name: process.env.SEED_ADMIN_NAME || "Company Admin",
   },
 

@@ -1,0 +1,128 @@
+# Build Sterlings Works Windows desktop agent (.zip + setup.exe)
+#
+# Trigger: Actions → "Enterprise Windows Agent" → Run workflow
+# Or push to a branch and run manually.
+#
+# Artifacts: sterlingsworks-agent-setup.exe + activitywatch-*-windows-*.zip
+
+name: Enterprise Windows Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: "Ingest URL written into employee aw-server.toml"
+        required: true
+        default: "http://208.110.71.151/api/events/ingest"
+      python_version:
+        description: "Python version"
+        required: true
+        default: "3.12"
+        type: choice
+        options:
+          - "3.11"
+          - "3.12"
+          - "3.13"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      SKIP_SERVER_RUST: "true"
+      BACKEND_URL: ${{ github.event.inputs.backend_url }}
+      PIP_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
+      PIP_BUILD_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ github.event.inputs.python_version }}
+
+      - name: Set up Node (optional aw-webui)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Inno Setup + Poetry
+        run: |
+          choco install innosetup -y
+          python -m pip install -U pip
+          python -m pip install 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25'
+
+      - name: Create aw-server static placeholder
+        run: |
+          mkdir -p aw-server/aw_server/static
+          cat > aw-server/aw_server/static/index.html <<'EOF'
+          <!DOCTYPE html><html><body>
+          <p>ActivityWatch server is running. Use the Sterlings Works dashboard.</p>
+          </body></html>
+          EOF
+
+      - name: Build
+        run: |
+          python -m venv .venv
+          source .venv/Scripts/activate
+          poetry config virtualenvs.create false
+          pip install 'setuptools>=78.1.1,<81' 'poetry>=1.8,<2'
+          make build SKIP_SERVER_RUST=true
+
+      - name: Package (zip + setup)
+        run: |
+          source .venv/Scripts/activate
+          # Ensure static exists for aw-server.spec
+          mkdir -p aw-server/aw_server/static
+          test -f aw-server/aw_server/static/index.html || echo '<html></html>' > aw-server/aw_server/static/index.html
+          make package SKIP_SERVER_RUST=true
+
+      - name: Ensure aw-server in dist (fallback)
+        run: |
+          source .venv/Scripts/activate
+          if [ ! -f dist/activitywatch/aw-server/aw-server.exe ] && [ ! -f dist/activitywatch/aw-server/aw-server ]; then
+            echo "aw-server missing from package — building with pyinstaller directly"
+            (cd aw-server && pyinstaller aw-server.spec --clean --noconfirm)
+            mkdir -p dist/activitywatch
+            rm -rf dist/activitywatch/aw-server
+            cp -R aw-server/dist/aw-server dist/activitywatch/aw-server
+          fi
+          ls -la dist/activitywatch | head -40
+
+      - name: Build Sterlings Works setup.exe
+        shell: pwsh
+        env:
+          BACKEND_URL: ${{ github.event.inputs.backend_url }}
+        run: |
+          $version = bash scripts/package/getversion.sh --strip-v
+          if (-not $version) { $version = "0.14.0" }
+          $env:AW_VERSION = $version
+          Write-Host "AW_VERSION=$env:AW_VERSION BACKEND_URL=$env:BACKEND_URL"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup ISCC.exe not found at $iscc"
+          }
+          & $iscc "scripts\enterprise\sterlingsworks-setup.iss"
+          Get-ChildItem dist\*.exe | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sterlingsworks-windows-agent
+          path: |
+            dist/sterlingsworks-agent-setup.exe
+            dist/activitywatch-*-windows-*.zip
+            dist/activitywatch-*-windows-*-setup.exe
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,139 @@
+# Sterlings Works — Employee agent (Mac + Windows)
+
+Ship ActivityWatch to employees so each machine forwards activity to your live
+dashboard ingest endpoint.
+
+## Important
+
+| Package | How to build |
+|---------|----------------|
+| **macOS** `.dmg` / `.zip` | On a Mac (`build-mac.sh` / `make-dmg-from-zip.sh`) — **already built** in `dist/` |
+| **Windows** `sterlingsworks-agent-setup.exe` | On a **Windows PC**, or via **GitHub Actions** (recommended from a Mac) |
+
+You cannot compile the Windows `.exe` on macOS locally. Use the workflow below.
+
+## Ingest URL
+
+Default:
+
+```text
+http://208.110.71.151/api/events/ingest
+```
+
+## Windows desktop app (recommended: GitHub Actions)
+
+From your Mac (or any machine with `gh` / the GitHub website):
+
+1. Push this branch to GitHub (if not already).
+2. Open **Actions** → **Enterprise Windows Agent** → **Run workflow**.
+3. Confirm `backend_url` (default is your live ingest URL).
+4. Wait for the job (~20–40 min on `windows-latest`).
+5. Download the artifact **`sterlingsworks-windows-agent`**.
+
+Inside you get:
+
+```text
+sterlingsworks-agent-setup.exe   ← give this to Windows employees
+activitywatch-*-windows-*.zip    ← portable fallback
+```
+
+CLI alternative:
+
+```bash
+gh workflow run "Enterprise Windows Agent" \
+  -f backend_url=http://208.110.71.151/api/events/ingest
+# later:
+gh run download --name sterlingsworks-windows-agent
+```
+
+The installer:
+
+- Installs under `%LOCALAPPDATA%\SterlingsWorksAgent`
+- Creates Start Menu / optional desktop + startup shortcuts
+- Writes `%APPDATA%\activitywatch\aw-server\aw-server.toml` with your `backend_url`
+- Launches the tray agent (`aw-qt.exe`)
+
+Silent install for IT:
+
+```text
+sterlingsworks-agent-setup.exe /SILENT
+```
+
+### Build on a Windows PC (optional)
+
+Prerequisites: Python 3.11–3.13, Git for Windows, Inno Setup 6 (`choco install innosetup`).
+
+```powershell
+cd C:\path\to\activity-watch
+.\scripts\enterprise\build-windows.ps1
+# or with custom URL:
+.\scripts\enterprise\build-windows.ps1 -BackendUrl "https://YOUR_DOMAIN/api/events/ingest"
+```
+
+Output: `dist\sterlingsworks-agent-setup.exe`
+
+## macOS desktop app
+
+```bash
+cd /path/to/activity-watch
+chmod +x scripts/enterprise/build-mac.sh scripts/enterprise/make-dmg-from-zip.sh
+SKIP_DMG=1 ./scripts/enterprise/build-mac.sh
+./scripts/enterprise/make-dmg-from-zip.sh
+```
+
+**Already on this machine:**
+
+```text
+dist/ActivityWatch.dmg
+dist/ActivityWatch.app
+dist/activitywatch-v0.0.0.dev-*-macos-x86_64.zip
+```
+
+Employees: open DMG → drag to Applications → run `postinstall-mac.sh` if config was not baked in.
+
+## After install
+
+| OS | Config path |
+|----|-------------|
+| macOS | `~/Library/Application Support/activitywatch/aw-server/aw-server.toml` |
+| Windows | `%APPDATA%\activitywatch\aw-server\aw-server.toml` (written by setup.exe) |
+
+Manual reconfigure:
+
+```bash
+# macOS
+./scripts/enterprise/postinstall-mac.sh
+
+# Windows
+.\scripts\enterprise\postinstall-windows.ps1
+```
+
+## Employee flow
+
+1. Install **ActivityWatch.dmg** (Mac) or **sterlingsworks-agent-setup.exe** (Windows).
+2. Windows setup already points at your server; Mac may need `postinstall-mac.sh`.
+3. macOS: allow **Accessibility** (and Screen Recording if asked).
+4. Admin dashboard → **Devices** → assign hostname to employee.
+
+## Files in this folder
+
+| File | Purpose |
+|------|---------|
+| `build-mac.sh` | Build Mac zip |
+| `make-dmg-from-zip.sh` | Wrap zip folder into `.app` + `.dmg` |
+| `build-windows.ps1` | Build Windows zip + `sterlingsworks-agent-setup.exe` |
+| `sterlingsworks-setup.iss` | Inno Setup script (branded Windows installer) |
+| `postinstall-mac.sh` | Configure Mac ingest URL |
+| `postinstall-windows.ps1` | Configure Windows ingest URL |
+
+Workflow: `.github/workflows/enterprise-windows.yml`
+
+## Verify
+
+```bash
+curl -s -X POST http://208.110.71.151/api/events/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"source":"activitywatch","bucket_id":"aw-watcher-window_test-host","event":{"timestamp":"2026-07-22T10:00:00.000Z","duration":1,"data":{"app":"Test"}}}'
+```
+
+Expect HTTP `201`.
