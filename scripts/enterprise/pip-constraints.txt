@@ -1,0 +1,3 @@
+# Used during poetry/pip builds so isolated envs keep pkg_resources (needed by pyobjc).
+setuptools>=78.1.1,<81
+wheel

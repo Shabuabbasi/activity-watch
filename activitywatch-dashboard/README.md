@@ -54,6 +54,10 @@ activitywatch-dashboard/
         └── pages/          # login, employee + admin dashboards, reports, etc.
 ```
 
+## Deploy to a server
+
+Code is on GitHub. For a full production deploy (clone → `.env` → PM2 → Nginx → HTTPS → ActivityWatch forwarder), follow **[DEPLOY.md](./DEPLOY.md)**.
+
 ## Getting started
 
 ### 1. Backend
@@ -85,6 +89,9 @@ first login via **Settings**).
 The forked `aw-server` already forwards events. Ensure `backend_url` in the aw-server config
 points at this platform (default `http://localhost:4000/api/events/ingest`). Start ActivityWatch
 normally on each employee machine, then assign the device to an employee under **Devices**.
+
+For Mac/Windows employee installers and one-shot config scripts, see
+[`../scripts/enterprise/README.md`](../scripts/enterprise/README.md) and **DEPLOY.md §8**.
 
 ## Roles
 

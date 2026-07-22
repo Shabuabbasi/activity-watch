@@ -63,7 +63,10 @@ endif
 # What it does:
 #  - Installs all the Python modules
 #  - Builds the web UI and bundles it with aw-server
-build: aw-core/.git
+#
+# Note: In this fork, aw-core / aw-server / aw-watcher-window may live in-tree
+# (no .git submodule dir). Prefer a directory check over aw-core/.git.
+build: ensure-sources
 #	needed due to https://github.com/pypa/setuptools/issues/1963
 #	would ordinarily be specified in pyproject.toml, but is not respected due to https://github.com/pypa/setuptools/issues/1963
 	pip install 'setuptools>49.1.1'
@@ -80,6 +83,11 @@ build: aw-core/.git
 	make --directory=aw-core build
 #	Needed to ensure that the server has the correct version set
 	python -c "import aw_server; print(aw_server.__version__)"
+
+ensure-sources:
+	@test -d aw-core || { echo "Missing aw-core directory"; exit 1; }
+	@test -d aw-server || { echo "Missing aw-server directory"; exit 1; }
+	git submodule update --init --recursive
 
 
 # Install
@@ -149,10 +157,11 @@ test-integration:
 %/.git:
 	git submodule update --init --recursive
 
+# IMPORTANT: do not indent these with tabs — tabs after a rule become shell recipes.
 ifeq ($(TAURI_BUILD),true)
-	ICON := "aw-tauri/src-tauri/icons/icon.png"
+ICON := "aw-tauri/src-tauri/icons/icon.png"
 else
-	ICON := "aw-qt/media/logo/logo.png"
+ICON := "aw-qt/media/logo/logo.png"
 endif
 
 aw-qt/media/logo/logo.icns:

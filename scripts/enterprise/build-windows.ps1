@@ -1,0 +1,120 @@
+# Build Sterlings Works / ActivityWatch packages for Windows (.zip + setup.exe).
+#
+# Run on Windows only (Git Bash / WSL with make, or native PowerShell + make via Git Bash).
+# Mac packages must be built on macOS (see build-mac.sh).
+#
+# Prerequisites:
+#   - Python 3.9–3.13
+#   - Git + Git Bash (for `make`)
+#   - Inno Setup 6  (https://jrsoftware.org/isinfo.php  or: choco install innosetup)
+#
+# Usage (from activity-watch repo root, in Git Bash):
+#   ./scripts/enterprise/build-windows.ps1
+#
+# Or from PowerShell (opens the same flow via bash if available):
+#   .\scripts\enterprise\build-windows.ps1
+#   .\scripts\enterprise\build-windows.ps1 -BackendUrl "https://your-domain.com/api/events/ingest"
+
+param(
+    [string]$BackendUrl = "http://208.110.71.151/api/events/ingest",
+    [switch]$SkipSetup
+)
+
+$ErrorActionPreference = "Stop"
+
+$Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+Set-Location $Root
+
+Write-Host "==> Repo: $Root"
+
+if ($IsWindows -eq $false -and $env:OS -notlike "*Windows*") {
+    Write-Error "build-windows.ps1 must run on Windows. On a Mac, use GitHub Actions: workflow 'Enterprise Windows Agent'."
+}
+
+# Prefer Git Bash for make
+$bash = $null
+foreach ($candidate in @(
+    "C:\Program Files\Git\bin\bash.exe",
+    "C:\Program Files (x86)\Git\bin\bash.exe",
+    (Get-Command bash -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+)) {
+    if ($candidate -and (Test-Path $candidate)) {
+        $bash = $candidate
+        break
+    }
+}
+
+if (-not $bash) {
+    Write-Error "Git Bash not found. Install Git for Windows, then re-run."
+}
+
+Write-Host "==> Using bash: $bash"
+Write-Host "==> BackendUrl: $BackendUrl"
+
+$env:BACKEND_URL = $BackendUrl
+$env:SKIP_SERVER_RUST = if ($env:SKIP_SERVER_RUST) { $env:SKIP_SERVER_RUST } else { "true" }
+
+$buildScript = @'
+set -euo pipefail
+cd "$(pwd)"
+if [ ! -d .venv ]; then
+  python -m venv .venv || py -3 -m venv .venv
+fi
+# shellcheck disable=SC1091
+source .venv/Scripts/activate
+echo "==> Python: $(python --version)"
+git submodule update --init --recursive
+pip install -U pip 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25'
+export PIP_CONSTRAINT="$(pwd)/scripts/enterprise/pip-constraints.txt"
+export PIP_BUILD_CONSTRAINT="$PIP_CONSTRAINT"
+poetry config virtualenvs.create false
+export SKIP_SERVER_RUST="${SKIP_SERVER_RUST:-true}"
+mkdir -p aw-server/aw_server/static
+if [ ! -f aw-server/aw_server/static/index.html ]; then
+  echo '<html><body>ActivityWatch</body></html>' > aw-server/aw_server/static/index.html
+fi
+echo "==> make build (SKIP_SERVER_RUST=$SKIP_SERVER_RUST)"
+make build
+echo "==> make package"
+make package
+# Fallback if aw-server was skipped due to missing static during package
+if [ ! -e dist/activitywatch/aw-server ]; then
+  echo "==> Packaging aw-server fallback"
+  (cd aw-server && pyinstaller aw-server.spec --clean --noconfirm)
+  cp -R aw-server/dist/aw-server dist/activitywatch/aw-server
+fi
+echo
+echo "========================================"
+echo "Windows package folder ready: dist/activitywatch"
+ls -lh dist/ | head -40
+echo "========================================"
+'@
+
+& $bash -lc $buildScript
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Build failed (exit $LASTEXITCODE)"
+}
+
+if (-not $SkipSetup) {
+    $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    if (-not (Test-Path $iscc)) {
+        Write-Warning "Inno Setup not found. Install with: choco install innosetup"
+        Write-Warning "Zip package is still in dist\ — setup.exe was not built."
+    } else {
+        $version = & $bash -lc "bash scripts/package/getversion.sh --strip-v" 2>$null
+        if (-not $version) { $version = "0.14.0" }
+        $env:AW_VERSION = $version
+        $env:BACKEND_URL = $BackendUrl
+        Write-Host "==> Building sterlingsworks-agent-setup.exe (BACKEND_URL=$BackendUrl)"
+        & $iscc "scripts\enterprise\sterlingsworks-setup.iss"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Inno Setup failed (exit $LASTEXITCODE)"
+        }
+    }
+}
+
+Write-Host ""
+Write-Host "Done. Distribute to Windows employees:"
+Write-Host "  dist\sterlingsworks-agent-setup.exe"
+Get-ChildItem dist\*.exe, dist\*.zip -ErrorAction SilentlyContinue | Format-Table Name, Length -AutoSize
+
