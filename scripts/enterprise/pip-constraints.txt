@@ -1,3 +1,6 @@
 # Used during poetry/pip builds so isolated envs keep pkg_resources (needed by pyobjc).
 setuptools>=78.1.1,<81
 wheel
+# Pin to aw-client lock versions so Windows poetry install does not replace
+# loaded/locked charset-normalizer .pyd files (WinError 5 / 17).
+charset-normalizer==3.4.0
