@@ -37,6 +37,7 @@ jobs:
         shell: bash
     env:
       SKIP_SERVER_RUST: "true"
+      SKIP_WEBUI: "true"
       BACKEND_URL: ${{ github.event.inputs.backend_url }}
       PIP_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
       PIP_BUILD_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
@@ -93,7 +94,8 @@ jobs:
           # Do NOT pip-install poetry into .venv
           # Use python -m pip (bare `pip install -U pip` fails on Windows).
           python -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
-          make build SKIP_SERVER_RUST=true
+          # Enterprise agent uses Sterlings Works dashboard — skip aw-webui.
+          make build SKIP_SERVER_RUST=true SKIP_WEBUI=true
 
       - name: Package (zip + setup)
         run: |
@@ -102,7 +104,7 @@ jobs:
           source .venv/Scripts/activate
           mkdir -p aw-server/aw_server/static
           test -f aw-server/aw_server/static/index.html || echo '<html></html>' > aw-server/aw_server/static/index.html
-          make package SKIP_SERVER_RUST=true
+          make package SKIP_SERVER_RUST=true SKIP_WEBUI=true
 
       - name: Ensure aw-server in dist (fallback)
         run: |

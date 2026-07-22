@@ -86,14 +86,15 @@ git submodule update --init --recursive
 python -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
 
 export SKIP_SERVER_RUST="${SKIP_SERVER_RUST:-true}"
+export SKIP_WEBUI="${SKIP_WEBUI:-true}"
 mkdir -p aw-server/aw_server/static
 if [ ! -f aw-server/aw_server/static/index.html ]; then
   echo '<html><body>ActivityWatch</body></html>' > aw-server/aw_server/static/index.html
 fi
-echo "==> make build (SKIP_SERVER_RUST=$SKIP_SERVER_RUST)"
-make build
+echo "==> make build (SKIP_SERVER_RUST=$SKIP_SERVER_RUST SKIP_WEBUI=$SKIP_WEBUI)"
+make build SKIP_SERVER_RUST="$SKIP_SERVER_RUST" SKIP_WEBUI="$SKIP_WEBUI"
 echo "==> make package"
-make package
+make package SKIP_SERVER_RUST="$SKIP_SERVER_RUST" SKIP_WEBUI="$SKIP_WEBUI"
 # Fallback if aw-server was skipped due to missing static during package
 if [ ! -e dist/activitywatch/aw-server ]; then
   echo "==> Packaging aw-server fallback"
