@@ -74,20 +74,62 @@ Output: `dist\sterlingsworks-agent-setup.exe`
 
 ## macOS desktop app
 
+### A) Run now (portable — no `.app` needed)
+
+If the DMG `.app` crashes, use the zip / folder:
+
+```bash
+cd /path/to/activity-watch/dist
+# unzip if needed:
+# unzip activitywatch-*-macos-*.zip
+cd activitywatch
+xattr -dr com.apple.quarantine .
+./aw-qt
+```
+
+Then configure ingest:
+
+```bash
+./scripts/enterprise/postinstall-mac.sh
+```
+
+Allow **Accessibility** under System Settings → Privacy & Security.
+
+### B) Rebuild enterprise DMG (fixed wrapper — recommended)
+
+Puts `aw-qt` in `Contents/MacOS/` (real bundle executable, not a bash launcher):
+
 ```bash
 cd /path/to/activity-watch
 chmod +x scripts/enterprise/build-mac.sh scripts/enterprise/make-dmg-from-zip.sh
-SKIP_DMG=1 ./scripts/enterprise/build-mac.sh
+# If you already have dist/activitywatch, skip rebuild:
+# SKIP_DMG=1 ./scripts/enterprise/build-mac.sh
 ./scripts/enterprise/make-dmg-from-zip.sh
 ```
 
-**Already on this machine:**
+Install test:
 
-```text
-dist/ActivityWatch.dmg
-dist/ActivityWatch.app
-dist/activitywatch-v0.0.0.dev-*-macos-x86_64.zip
+```bash
+rm -rf /Applications/ActivityWatch.app
+cp -R dist/ActivityWatch.app /Applications/
+xattr -dr com.apple.quarantine /Applications/ActivityWatch.app
+open /Applications/ActivityWatch.app
 ```
+
+**Do not run from the DMG window** — always drag to Applications first.
+
+### C) Official PyInstaller `.app` (full BUNDLE)
+
+Same path official ActivityWatch releases use (`aw.spec`). Can hang on some Macs (pynput); if it does, use B.
+
+```bash
+cd /path/to/activity-watch
+source .venv/bin/activate   # after build-mac.sh / make build + make package
+make dist/ActivityWatch.app
+make dist/ActivityWatch.dmg
+```
+
+Artifacts: `dist/ActivityWatch.app`, `dist/ActivityWatch.dmg`.
 
 Employees: open DMG → drag to Applications → run `postinstall-mac.sh` if config was not baked in.
 

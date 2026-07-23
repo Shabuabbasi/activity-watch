@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
-# Wrap dist/activitywatch (from `make package`) into ActivityWatch.app + DMG.
-# Use this when full `aw.spec` BUNDLE hangs (common with pynput on macOS).
+# Wrap dist/activitywatch (from `make package`) into a real ActivityWatch.app + DMG.
+#
+# PyInstaller onedir binaries look for deps in Contents/Frameworks/ when the
+# executable lives in Contents/MacOS/. Layout:
+#   Contents/MacOS/aw-qt          ← only the executable
+#   Contents/Frameworks/*         ← Python, Qt, watchers, base_library.zip, …
+#
+# Prefer official path when it works: `make dist/ActivityWatch.app && make dist/ActivityWatch.dmg`
 #
 # Prerequisites: run `SKIP_DMG=1 ./scripts/enterprise/build-mac.sh` first
 # Usage:
@@ -27,21 +33,13 @@ if [[ ! -x "$SRC/aw-qt" && ! -f "$SRC/aw-qt" ]]; then
   exit 1
 fi
 
-echo "==> Building $APP from $SRC"
+echo "==> Building $APP (MacOS/aw-qt + Frameworks/* — PyInstaller .app layout)"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 
-# Bundle the portable folder inside Resources
-rsync -a --delete "$SRC/" "$APP/Contents/Resources/activitywatch/"
-
-# Launcher: run bundled aw-qt with correct cwd
-cat > "$APP/Contents/MacOS/ActivityWatch" <<'LAUNCH'
-#!/bin/bash
-DIR="$(cd "$(dirname "$0")/../Resources/activitywatch" && pwd)"
-cd "$DIR"
-exec "$DIR/aw-qt" "$@"
-LAUNCH
-chmod +x "$APP/Contents/MacOS/ActivityWatch"
+rsync -a --delete "$SRC/" "$APP/Contents/Frameworks/"
+mv "$APP/Contents/Frameworks/aw-qt" "$APP/Contents/MacOS/aw-qt"
+chmod +x "$APP/Contents/MacOS/aw-qt"
 
 if [[ -f "$ICON" ]]; then
   cp "$ICON" "$APP/Contents/Resources/logo.icns"
@@ -63,7 +61,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key>
   <string>0.14.0</string>
   <key>CFBundleExecutable</key>
-  <string>ActivityWatch</string>
+  <string>aw-qt</string>
   <key>CFBundleIconFile</key>
   <string>logo</string>
   <key>CFBundlePackageType</key>
@@ -72,6 +70,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <string>10.15</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>ActivityWatch needs Apple Events to track the active window.</string>
 </dict>
@@ -86,15 +86,17 @@ mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/ActivityWatch.app"
 ln -s /Applications "$STAGE/Applications"
 
-# Optional one-line install note
 cat > "$STAGE/README.txt" <<'EOF'
 Sterlings Works — ActivityWatch agent (macOS)
 
-1. Drag ActivityWatch.app to Applications.
-2. Open ActivityWatch (right-click → Open if Gatekeeper blocks it).
-3. Allow Accessibility under System Settings → Privacy & Security.
-4. Run postinstall (or ask IT) so backend_url points at your company server:
+1. Drag ActivityWatch.app to Applications (do NOT run from this DMG window).
+2. Eject this disk image (sidebar eject button).
+3. Open /Applications/ActivityWatch.app (right-click → Open if Gatekeeper blocks it).
+4. Allow Accessibility under System Settings → Privacy & Security.
+5. Run postinstall (or ask IT) for backend_url:
      ./scripts/enterprise/postinstall-mac.sh
+
+You can delete ActivityWatch.dmg from Applications after installing — keep only ActivityWatch.app.
 EOF
 
 hdiutil create \
@@ -108,6 +110,12 @@ rm -rf "$STAGE"
 
 echo
 echo "Done:"
-ls -lh "$APP" "$DMG"
+ls -lh "$DMG"
+echo
+echo "Reinstall locally:"
+echo "  rm -rf /Applications/ActivityWatch.app"
+echo "  cp -R \"$APP\" /Applications/"
+echo "  xattr -dr com.apple.quarantine /Applications/ActivityWatch.app"
+echo "  open /Applications/ActivityWatch.app"
 echo
 echo "Distribute: $DMG"

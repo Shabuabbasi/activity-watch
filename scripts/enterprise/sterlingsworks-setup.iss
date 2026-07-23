@@ -71,23 +71,21 @@ begin
   ConfigDir := ExpandConstant('{userappdata}') + '\activitywatch\aw-server';
   ConfigFile := ConfigDir + '\aw-server.toml';
   ForceDirectories(ConfigDir);
+  { Keep #13#10 at end of lines — a leading # is treated as ISPP directive. }
   Content :=
     '[server]' + #13#10 +
     'host = "localhost"' + #13#10 +
     'port = "5600"' + #13#10 +
     'storage = "peewee"' + #13#10 +
     'cors_origins = ""' + #13#10 +
-    'backend_url = "{#BackendUrl}"' + #13#10 +
-    #13#10 +
-    '[server.custom_static]' + #13#10 +
-    #13#10 +
+    'backend_url = "{#BackendUrl}"' + #13#10 + #13#10 +
+    '[server.custom_static]' + #13#10 + #13#10 +
     '[server-testing]' + #13#10 +
     'host = "localhost"' + #13#10 +
     'port = "5666"' + #13#10 +
     'storage = "peewee"' + #13#10 +
     'cors_origins = ""' + #13#10 +
-    'backend_url = "{#BackendUrl}"' + #13#10 +
-    #13#10 +
+    'backend_url = "{#BackendUrl}"' + #13#10 + #13#10 +
     '[server-testing.custom_static]' + #13#10;
   SaveStringToFile(ConfigFile, Content, False);
   Log('Wrote backend config: ' + ConfigFile);

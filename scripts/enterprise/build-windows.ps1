@@ -58,12 +58,20 @@ $buildScript = @'
 set -euo pipefail
 cd "$(pwd)"
 
-# Keep pip temp on the same drive as the venv so Windows can replace .pyd files
-# (avoids WinError 17 / Access denied when TEMP is on another drive).
+# Keep pip temp on the same drive as the venv (avoids WinError 17).
 export TEMP="$(pwd)/.tmp"
 export TMP="$TEMP"
 export TMPDIR="$TEMP"
 mkdir -p "$TEMP"
+export PIP_CONSTRAINT="$(pwd)/scripts/enterprise/pip-constraints.txt"
+export PIP_BUILD_CONSTRAINT="$PIP_CONSTRAINT"
+
+# Install poetry on the base interpreter — NOT inside .venv.
+# Poetry-in-venv loads charset-normalizer.pyd and Windows locks it, so later
+# poetry install cannot replace/downgrade that package (WinError 5).
+python -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25' \
+  || py -3 -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25'
+poetry config virtualenvs.create false
 
 if [ ! -d .venv ]; then
   python -m venv .venv || py -3 -m venv .venv
@@ -71,32 +79,22 @@ fi
 # shellcheck disable=SC1091
 source .venv/Scripts/activate
 echo "==> Python: $(python --version)"
+echo "==> Poetry: $(command -v poetry) ($(poetry --version))"
 git submodule update --init --recursive
-pip install -U pip 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25'
-export PIP_CONSTRAINT="$(pwd)/scripts/enterprise/pip-constraints.txt"
-export PIP_BUILD_CONSTRAINT="$PIP_CONSTRAINT"
-poetry config virtualenvs.create false
-
-# Poetry pulls newer charset-normalizer; aw-client lock wants 3.4.0.
-# Pre-pin so poetry install does not replace locked .pyds mid-build.
-pip install --force-reinstall --no-cache-dir \
-  'charset-normalizer==3.4.0' \
-  'urllib3==2.2.3' \
-  'certifi==2024.8.30' \
-  'idna==3.10' \
-  'packaging==24.1' \
-  'platformdirs==3.10.0' \
-  'tomlkit==0.13.2'
+# Do NOT install poetry into .venv
+# Use python -m pip (bare `pip install -U pip` fails on Windows).
+python -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
 
 export SKIP_SERVER_RUST="${SKIP_SERVER_RUST:-true}"
+export SKIP_WEBUI="${SKIP_WEBUI:-true}"
 mkdir -p aw-server/aw_server/static
 if [ ! -f aw-server/aw_server/static/index.html ]; then
   echo '<html><body>ActivityWatch</body></html>' > aw-server/aw_server/static/index.html
 fi
-echo "==> make build (SKIP_SERVER_RUST=$SKIP_SERVER_RUST)"
-make build
+echo "==> make build (SKIP_SERVER_RUST=$SKIP_SERVER_RUST SKIP_WEBUI=$SKIP_WEBUI)"
+make build SKIP_SERVER_RUST="$SKIP_SERVER_RUST" SKIP_WEBUI="$SKIP_WEBUI"
 echo "==> make package"
-make package
+make package SKIP_SERVER_RUST="$SKIP_SERVER_RUST" SKIP_WEBUI="$SKIP_WEBUI"
 # Fallback if aw-server was skipped due to missing static during package
 if [ ! -e dist/activitywatch/aw-server ]; then
   echo "==> Packaging aw-server fallback"
