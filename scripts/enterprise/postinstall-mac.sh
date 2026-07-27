@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-DEFAULT_BACKEND_URL="http://208.110.71.151/api/events/ingest"
+DEFAULT_BACKEND_URL="https://api-activity.sterlingstech.com/api/events/ingest"
 BACKEND_URL="${1:-${BACKEND_URL:-$DEFAULT_BACKEND_URL}}"
 
 # Strip trailing slash from base URLs if someone passes the site root by mistake.

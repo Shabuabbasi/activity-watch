@@ -1,14 +1,14 @@
 @import "tailwindcss";
 
 @theme {
-  --color-bg: #0b1020;
-  --color-panel: #141b30;
-  --color-panel-2: #1b2440;
-  --color-border: #26314f;
-  --color-ink: #e8ecf5;
-  --color-muted: #8a93ab;
-  --color-brand: #6366f1;
-  --color-brand-2: #22d3ee;
+  --color-bg: #f4f7ff;
+  --color-panel: #ffffff;
+  --color-panel-2: #eef4ff;
+  --color-border: #e2e8f0;
+  --color-ink: #111827;
+  --color-muted: #4b5563;
+  --color-brand: #0066ff;
+  --color-brand-2: #00ccff;
 }
 
 @layer base {
@@ -22,14 +22,28 @@
     margin: 0;
     background-color: var(--color-bg);
     color: var(--color-ink);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
 }
 
 @layer components {
   .card {
-    @apply rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5;
+    @apply rounded-2xl border border-[var(--color-border)] bg-[var(--color-panel)] p-5 shadow-sm;
+  }
+
+  .glass-panel {
+    background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(12px);
+    border-color: rgba(255, 255, 255, 0.8);
+    box-shadow: 0 4px 24px rgba(0, 102, 255, 0.08);
+  }
+
+  .gradient-text {
+    background-image: linear-gradient(90deg, var(--color-brand), var(--color-brand-2));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
   }
 
   .btn-primary {
