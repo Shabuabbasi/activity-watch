@@ -41,10 +41,14 @@ def _release_request_slot(_future) -> None:
 
 
 def _post_event(url: str, payload: Dict[str, Any]) -> None:
+    # Cloudflare blocks Python-urllib's default User-Agent (error 1010).
     request = Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "SterlingsWorks-ActivityWatch/1.0",
+        },
         method="POST",
     )
     try:
