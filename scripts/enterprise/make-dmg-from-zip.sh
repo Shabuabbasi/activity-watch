@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Wrap dist/activitywatch (from `make package`) into a real ActivityWatch.app + DMG.
 #
-# PyInstaller onedir binaries look for deps in Contents/Frameworks/ when the
-# executable lives in Contents/MacOS/. Layout:
+# PyInstaller macOS .app bootloader loads shared libs from Contents/Frameworks/
+# when the executable is in Contents/MacOS/. Layout:
 #   Contents/MacOS/aw-qt          ← only the executable
 #   Contents/Frameworks/*         ← Python, Qt, watchers, base_library.zip, …
 #
@@ -41,6 +41,14 @@ rsync -a --delete "$SRC/" "$APP/Contents/Frameworks/"
 mv "$APP/Contents/Frameworks/aw-qt" "$APP/Contents/MacOS/aw-qt"
 chmod +x "$APP/Contents/MacOS/aw-qt"
 
+# aw-qt discovers bundled modules under MacOS/ (and its own dir), not Frameworks/.
+# Symlink the PyInstaller module folders so MacOS/aw-* resolves into Frameworks.
+for mod in aw-server aw-watcher-afk aw-watcher-window aw-watcher-input; do
+  if [[ -d "$APP/Contents/Frameworks/$mod" ]]; then
+    ln -sfn "../Frameworks/$mod" "$APP/Contents/MacOS/$mod"
+  fi
+done
+
 if [[ -f "$ICON" ]]; then
   cp "$ICON" "$APP/Contents/Resources/logo.icns"
 fi
@@ -77,6 +85,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# Sanity checks — incomplete copies previously caused silent crashes.
+test -f "$APP/Contents/Frameworks/Python" || { echo "ERROR: Frameworks/Python missing"; exit 1; }
+test -x "$APP/Contents/MacOS/aw-qt" || { echo "ERROR: MacOS/aw-qt missing"; exit 1; }
+test -d "$APP/Contents/Frameworks/aw-server" || { echo "ERROR: Frameworks/aw-server missing"; exit 1; }
 
 echo "==> Creating $DMG"
 rm -f "$DMG"
@@ -115,7 +128,7 @@ echo
 echo "Reinstall locally:"
 echo "  rm -rf /Applications/ActivityWatch.app"
 echo "  cp -R \"$APP\" /Applications/"
-echo "  xattr -dr com.apple.quarantine /Applications/ActivityWatch.app"
+echo "  xattr -c /Applications/ActivityWatch.app"
 echo "  open /Applications/ActivityWatch.app"
 echo
 echo "Distribute: $DMG"
