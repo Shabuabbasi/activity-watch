@@ -20,6 +20,13 @@ Default:
 http://208.110.71.151/api/events/ingest
 ```
 
+## Host installer on the dashboard server (avoids GitHub artifact quota)
+
+If Actions fails with **Artifact storage quota has been hit**, serve the `.exe`
+from your live server instead. Safe step-by-step (does not touch other PM2 apps):
+
+→ **[HOST-WINDOWS-INSTALLER.md](./HOST-WINDOWS-INSTALLER.md)**
+
 ## Windows desktop app (recommended: GitHub Actions)
 
 From your Mac (or any machine with `gh` / the GitHub website):

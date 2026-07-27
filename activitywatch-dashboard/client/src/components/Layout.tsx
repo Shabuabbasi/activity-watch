@@ -1,6 +1,7 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { initials } from "../lib/format";
+import logo from "../public/sterlings-logo.png";
 
 interface NavItem {
   to: string;
@@ -57,63 +58,70 @@ export function Layout() {
   }
 
   return (
-    <div className="grid min-h-screen grid-cols-1 md:grid-cols-[260px_1fr]">
-      <aside className="flex flex-col gap-1 border-b border-[var(--color-border)] bg-[var(--color-panel)] p-4 md:sticky md:top-0 md:h-screen md:border-b-0 md:border-r">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[var(--color-brand)] to-[var(--color-brand-2)] font-bold text-white">
-            S
-          </div>
-          <div>
-            <h1 className="text-base font-bold leading-tight">Sterlings Works</h1>
-            <p className="text-xs text-[var(--color-muted)]">
-              {user?.role === "admin" ? "Company monitoring" : "My activity"}
-            </p>
-          </div>
-        </div>
+    <div className="relative min-h-screen bg-[var(--color-bg)]">
+      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="absolute -left-24 top-0 h-72 w-72 rounded-full bg-[var(--color-brand)]/10 blur-3xl" />
+        <div className="absolute -right-24 bottom-0 h-72 w-72 rounded-full bg-[var(--color-brand-2)]/10 blur-3xl" />
+      </div>
 
-        <nav className="flex flex-col gap-1">
-          {nav.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  isActive
-                    ? "bg-[var(--color-panel-2)] text-[var(--color-ink)]"
-                    : "text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-[var(--color-ink)]"
-                }`
-              }
+      <div className="relative grid min-h-screen grid-cols-1 md:grid-cols-[260px_1fr]">
+        <aside className="glass-panel flex flex-col gap-1 border-b p-4 md:sticky md:top-0 md:h-screen md:border-b-0 md:border-r">
+          <div className="mb-6 flex items-center gap-3">
+            <img src={logo} alt="Sterlings Works" className="h-10 w-10 shrink-0 rounded-xl object-contain" />
+            <div>
+              <h1 className="text-base font-bold leading-tight">
+                Sterlings <span className="gradient-text">Watcher</span>
+              </h1>
+              <p className="text-xs text-[var(--color-muted)]">
+                {user?.role === "admin" ? "Company monitoring" : "My activity"}
+              </p>
+            </div>
+          </div>
+
+          <nav className="flex flex-col gap-1">
+            {nav.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition ${
+                    isActive
+                      ? "bg-gradient-to-r from-[var(--color-brand)]/10 to-[var(--color-brand-2)]/10 text-[var(--color-brand)] shadow-sm"
+                      : "text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-[var(--color-ink)]"
+                  }`
+                }
+              >
+                <Icon name={item.icon} />
+                {item.label}
+              </NavLink>
+            ))}
+          </nav>
+
+          <div className="mt-auto flex items-center gap-3 rounded-xl border border-[var(--color-border)] bg-white/70 p-3 shadow-sm">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[var(--color-brand)] to-[var(--color-brand-2)] text-sm font-semibold text-white">
+              {initials(user?.name)}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium">{user?.name}</p>
+              <p className="truncate text-xs text-[var(--color-muted)] capitalize">{user?.role}</p>
+            </div>
+            <button
+              onClick={handleLogout}
+              title="Log out"
+              className="rounded-md p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-red-500"
             >
-              <Icon name={item.icon} />
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
-
-        <div className="mt-auto flex items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel-2)] p-3">
-          <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--color-brand)] text-sm font-semibold text-white">
-            {initials(user?.name)}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-5 w-5">
+                <path d="M16 17l5-5-5-5M21 12H9M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">{user?.name}</p>
-            <p className="truncate text-xs text-[var(--color-muted)] capitalize">{user?.role}</p>
-          </div>
-          <button
-            onClick={handleLogout}
-            title="Log out"
-            className="rounded-md p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-panel)] hover:text-red-400"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-5 w-5">
-              <path d="M16 17l5-5-5-5M21 12H9M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </div>
-      </aside>
+        </aside>
 
-      <main className="min-w-0 p-5 md:p-8">
-        <Outlet />
-      </main>
+        <main className="min-w-0 p-5 md:p-8">
+          <Outlet />
+        </main>
+      </div>
     </div>
   );
 }

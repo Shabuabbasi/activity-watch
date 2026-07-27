@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { ApiError } from "../lib/api";
 import { ErrorBanner } from "../components/ui";
+import logo from "../public/sterlings-logo.png";
 
 export function Login() {
   const { user, login } = useAuth();
@@ -32,11 +33,11 @@ export function Login() {
     <div className="grid min-h-screen place-items-center p-6">
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-3">
-          <div className="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-[var(--color-brand)] to-[var(--color-brand-2)] text-lg font-bold text-white">
-            S
-          </div>
+          <img src={logo} alt="Sterlings Works" className="h-11 w-11 shrink-0 rounded-xl object-contain" />
           <div>
-            <h1 className="text-xl font-bold">Sterlings Works</h1>
+            <h1 className="text-xl font-bold">
+              Sterlings <span className="gradient-text">Works</span>
+            </h1>
             <p className="text-sm text-[var(--color-muted)]">Enterprise activity monitoring</p>
           </div>
         </div>

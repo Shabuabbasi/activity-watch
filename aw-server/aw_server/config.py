@@ -6,7 +6,7 @@ host = "localhost"
 port = "5600"
 storage = "peewee"
 cors_origins = ""
-backend_url = "http://208.110.71.151/api/events/ingest"
+backend_url = "https://api-activity.sterlingstech.com/api/events/ingest"
 
 [server.custom_static]
 
