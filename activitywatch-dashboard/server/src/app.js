@@ -9,6 +9,9 @@ import { authRouter } from "./routes/auth.js";
 import { meRouter } from "./routes/me.js";
 import { adminRouter } from "./routes/admin.js";
 import { reportsRouter } from "./routes/reports.js";
+import { idleRouter } from "./routes/idle.js";
+import { breaksRouter } from "./routes/breaks.js";
+import { idleConfigRouter } from "./routes/idleConfig.js";
 
 // Assembles the Express application. Kept separate from server bootstrap so it
 // can be imported in tests without opening a port.
@@ -31,6 +34,12 @@ export function createApp() {
   app.use("/api/me", meRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/reports", reportsRouter);
+
+  // Idle & attendance. /api/idle and /api/breaks are shared by the desktop agent and
+  // the dashboard; /api/config/idle is admin-only.
+  app.use("/api/idle", idleRouter);
+  app.use("/api/breaks", breaksRouter);
+  app.use("/api/config/idle", idleConfigRouter);
 
   app.use(notFound);
   app.use(errorHandler);

@@ -47,5 +47,7 @@ eventSchema.index({ hostname: 1, eventTimestamp: -1 });
 eventSchema.index({ userId: 1, eventTimestamp: -1 });
 eventSchema.index({ userId: 1, eventType: 1, eventTimestamp: -1 });
 eventSchema.index({ hostname: 1, "data.app": 1 });
+// Latest AFK / window fact per device, used to drive the idle state machine.
+eventSchema.index({ hostname: 1, eventType: 1, eventTimestamp: -1 });
 
 export const ActivityEvent = mongoose.model("ActivityEvent", eventSchema);

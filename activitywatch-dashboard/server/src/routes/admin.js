@@ -12,7 +12,13 @@ import { requireAuth } from "../middleware/auth.js";
 import { requireRole } from "../middleware/rbac.js";
 import { validate } from "../middleware/validate.js";
 import { ApiError } from "../middleware/error.js";
-import { buildAdminDashboard, buildEmployeeDashboard, isOnline, sanitizeEvents } from "../services/summaryService.js";
+import {
+  buildAdminDashboard,
+  buildEmployeeDashboard,
+  buildEmployeeRoster,
+  isOnline,
+  sanitizeEvents,
+} from "../services/summaryService.js";
 import { buildMatch, getRecentEvents } from "../services/activityService.js";
 
 export const adminRouter = Router();
@@ -23,6 +29,7 @@ const rangeSchema = z.object({
   period: z.enum(["day", "week", "month"]).optional(),
   from: z.string().optional(),
   to: z.string().optional(),
+  hostname: z.string().min(1).max(300).optional(),
 });
 
 const createUserSchema = z.object({
@@ -63,32 +70,7 @@ adminRouter.get("/dashboard", validate(rangeSchema, "query"), async (req, res, n
 
 adminRouter.get("/users", async (_req, res, next) => {
   try {
-    const [users, devices] = await Promise.all([
-      User.find().sort({ createdAt: -1 }).lean(),
-      Device.find().select("assignedUserId lastSeen hostname").lean(),
-    ]);
-    const devicesByUser = new Map();
-    for (const d of devices) {
-      if (!d.assignedUserId) continue;
-      const key = String(d.assignedUserId);
-      devicesByUser.set(key, [...(devicesByUser.get(key) || []), d]);
-    }
-    res.json(
-      users.map((u) => {
-        const owned = devicesByUser.get(String(u._id)) || [];
-        return {
-          id: u._id,
-          email: u.email,
-          name: u.name,
-          role: u.role,
-          status: u.status,
-          permissions: u.permissions,
-          lastLoginAt: u.lastLoginAt,
-          deviceCount: owned.length,
-          online: owned.some((d) => isOnline(d.lastSeen)),
-        };
-      })
-    );
+    res.json(await buildEmployeeRoster());
   } catch (error) {
     next(error);
   }
@@ -145,7 +127,15 @@ adminRouter.get("/users/:id/dashboard", validate(rangeSchema, "query"), async (r
   try {
     assertObjectId(req.params.id);
     const { from, to } = resolveRange(req.validatedQuery);
-    res.json(await buildEmployeeDashboard({ userId: req.params.id, from, to, canViewFullUrls: false }));
+    res.json(
+      await buildEmployeeDashboard({
+        userId: req.params.id,
+        hostname: req.validatedQuery.hostname,
+        from,
+        to,
+        canViewFullUrls: false,
+      })
+    );
   } catch (error) {
     next(error);
   }

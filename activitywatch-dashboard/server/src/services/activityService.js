@@ -22,25 +22,140 @@ export function buildMatch({ userId, hostname, from, to, eventType } = {}) {
   return match;
 }
 
+function rangeBounds(match) {
+  const window = match?.eventTimestamp;
+  if (!window) return { from: null, to: null };
+  return {
+    from: window.$gte instanceof Date ? window.$gte : null,
+    to: window.$lte instanceof Date ? window.$lte : null,
+  };
+}
+
+function eventEndExpr() {
+  return {
+    $ifNull: [
+      "$endTimestamp",
+      {
+        $add: [
+          "$eventTimestamp",
+          { $multiply: [{ $ifNull: ["$duration", 0] }, 1000] },
+        ],
+      },
+    ],
+  };
+}
+
+function matchWithRangeOverlap(match) {
+  const { from, to } = rangeBounds(match);
+  const base = { ...match };
+  delete base.eventTimestamp;
+
+  if (!from && !to) return base;
+
+  const constraints = [];
+  if (to) constraints.push({ $lte: ["$eventTimestamp", to] });
+  if (from) constraints.push({ $gte: [eventEndExpr(), from] });
+
+  return { ...base, $expr: { $and: constraints } };
+}
+
+function clippedSecondsExpr(match) {
+  const { from, to } = rangeBounds(match);
+  if (!from && !to) return { $ifNull: ["$duration", 0] };
+
+  const startMs = { $toLong: "$eventTimestamp" };
+  const endMs = { $toLong: eventEndExpr() };
+  const clipStart = from ? { $max: [startMs, from.getTime()] } : startMs;
+  const clipEnd = to ? { $min: [endMs, to.getTime()] } : endMs;
+
+  return {
+    $divide: [{ $max: [0, { $subtract: [clipEnd, clipStart] }] }, 1000],
+  };
+}
+
 function toId(value) {
   // Accept either an ObjectId or its string form.
   return typeof value === "string" ? new (ActivityEvent.base.Types.ObjectId)(value) : value;
 }
 
 export async function getActiveIdleSeconds(match) {
-  const rows = await ActivityEvent.aggregate([
-    { $match: { ...match, "data.status": { $exists: true } } },
-    { $group: { _id: "$data.status", seconds: { $sum: "$duration" } } },
-  ]);
-  const active = rows.find((r) => r._id === "not-afk")?.seconds || 0;
-  const idle = rows.find((r) => r._id === "afk")?.seconds || 0;
+  const rows = await ActivityEvent.find(
+    {
+      ...matchWithRangeOverlap(match),
+      eventType: "afkstatus",
+      "data.status": { $in: ["afk", "not-afk"] },
+    },
+    {
+      eventTimestamp: 1,
+      endTimestamp: 1,
+      duration: 1,
+      data: 1,
+    }
+  )
+    .sort({ eventTimestamp: 1 })
+    .lean();
+
+  const { from, to } = rangeBounds(match);
+  const byStatus = new Map();
+
+  for (const row of rows) {
+    const status = row?.data?.status;
+    if (status !== "afk" && status !== "not-afk") continue;
+    const startMs = new Date(row.eventTimestamp).getTime();
+    const endMsRaw = row.endTimestamp
+      ? new Date(row.endTimestamp).getTime()
+      : startMs + Number(row.duration || 0) * 1000;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMsRaw)) continue;
+
+    const clippedStart = from ? Math.max(startMs, from.getTime()) : startMs;
+    const clippedEnd = to ? Math.min(endMsRaw, to.getTime()) : endMsRaw;
+    if (clippedEnd <= clippedStart) continue;
+
+    const intervals = byStatus.get(status) || [];
+    intervals.push([clippedStart, clippedEnd]);
+    byStatus.set(status, intervals);
+  }
+
+  function unionSeconds(intervals) {
+    if (!intervals || !intervals.length) return 0;
+    intervals.sort((a, b) => a[0] - b[0]);
+    let totalMs = 0;
+    let [curStart, curEnd] = intervals[0];
+    for (let i = 1; i < intervals.length; i += 1) {
+      const [start, end] = intervals[i];
+      if (start <= curEnd) {
+        curEnd = Math.max(curEnd, end);
+      } else {
+        totalMs += curEnd - curStart;
+        curStart = start;
+        curEnd = end;
+      }
+    }
+    totalMs += curEnd - curStart;
+    return totalMs / 1000;
+  }
+
+  const active = unionSeconds(byStatus.get("not-afk"));
+  const idle = unionSeconds(byStatus.get("afk"));
   return { activeSeconds: active, idleSeconds: idle, workingSeconds: active + idle };
 }
 
 export async function getTopApps(match, limit = 10) {
   return ActivityEvent.aggregate([
-    { $match: { ...match, eventType: "currentwindow", "data.app": { $exists: true, $ne: null } } },
-    { $group: { _id: "$data.app", seconds: { $sum: "$duration" }, events: { $sum: 1 } } },
+    {
+      $match: {
+        ...matchWithRangeOverlap(match),
+        eventType: "currentwindow",
+        "data.app": { $exists: true, $ne: null },
+      },
+    },
+    {
+      $group: {
+        _id: "$data.app",
+        seconds: { $sum: clippedSecondsExpr(match) },
+        events: { $sum: 1 },
+      },
+    },
     { $project: { _id: 0, app: "$_id", seconds: 1, events: 1 } },
     { $sort: { seconds: -1 } },
     { $limit: limit },
@@ -52,11 +167,11 @@ export async function getTopApps(match, limit = 10) {
 // aggregation pipeline). Full URLs never leave this function.
 export async function getTopWebsites(match, limit = 10) {
   const rows = await ActivityEvent.aggregate([
-    { $match: { ...match, "data.url": { $exists: true, $ne: null } } },
+    { $match: { ...matchWithRangeOverlap(match), "data.url": { $exists: true, $ne: null } } },
     {
       $group: {
         _id: "$data.url",
-        seconds: { $sum: "$duration" },
+        seconds: { $sum: clippedSecondsExpr(match) },
         events: { $sum: 1 },
         title: { $last: "$data.title" },
         app: { $last: "$data.app" },
@@ -87,18 +202,24 @@ export async function getTopWebsites(match, limit = 10) {
 export async function getTimeline(match) {
   const [buckets, segments] = await Promise.all([
     ActivityEvent.aggregate([
-      { $match: { ...match, eventType: "afkstatus", "data.status": "not-afk" } },
+      {
+        $match: {
+          ...matchWithRangeOverlap(match),
+          eventType: "afkstatus",
+          "data.status": "not-afk",
+        },
+      },
       {
         $group: {
           _id: { $hour: { date: "$eventTimestamp" } },
-          seconds: { $sum: "$duration" },
+          seconds: { $sum: clippedSecondsExpr(match) },
         },
       },
       { $project: { _id: 0, hour: "$_id", seconds: 1 } },
       { $sort: { hour: 1 } },
     ]),
     ActivityEvent.aggregate([
-      { $match: { ...match, eventType: "currentwindow" } },
+      { $match: { ...matchWithRangeOverlap(match), eventType: "currentwindow" } },
       { $sort: { eventTimestamp: -1 } },
       { $limit: 50 },
       {
@@ -108,7 +229,7 @@ export async function getTimeline(match) {
           title: "$data.title",
           start: "$eventTimestamp",
           end: "$endTimestamp",
-          duration: "$duration",
+          duration: clippedSecondsExpr(match),
         },
       },
     ]),
@@ -139,8 +260,8 @@ export async function getProductivity(match) {
 
 export async function getTotals(match) {
   const rows = await ActivityEvent.aggregate([
-    { $match: match },
-    { $group: { _id: null, events: { $sum: 1 }, totalDuration: { $sum: "$duration" } } },
+    { $match: matchWithRangeOverlap(match) },
+    { $group: { _id: null, events: { $sum: 1 }, totalDuration: { $sum: clippedSecondsExpr(match) } } },
   ]);
   return { events: rows[0]?.events || 0, totalDuration: rows[0]?.totalDuration || 0 };
 }

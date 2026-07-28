@@ -8,6 +8,14 @@ export function formatDuration(seconds = 0): string {
   return `${s}s`;
 }
 
+export function formatDurationExact(seconds = 0): string {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${h}h ${m}m ${s}s`;
+}
+
 export function formatHours(seconds = 0): string {
   return `${(seconds / 3600).toFixed(1)}h`;
 }
@@ -21,6 +29,21 @@ export function timeAgo(date?: string | null): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
+}
+
+export function formatClock(date?: string | null): string {
+  if (!date) return "—";
+  return new Date(date).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+export function formatDateTime(date?: string | null): string {
+  if (!date) return "—";
+  return new Date(date).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 export function initials(name = ""): string {

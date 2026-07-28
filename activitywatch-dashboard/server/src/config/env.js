@@ -21,6 +21,20 @@ export const env = {
     accessTtl: process.env.JWT_ACCESS_TTL || "12h",
   },
 
+  // Desktop idle agent. The token is optional: when set, every /api/idle and
+  // /api/breaks agent call must present it as X-Agent-Token.
+  agent: {
+    token: process.env.AGENT_TOKEN || "",
+  },
+
+  // Idle sweeper. The source of truth for popup countdowns and offline session
+  // closing; safe to run on every API instance.
+  idle: {
+    reaperEnabled: process.env.IDLE_REAPER_ENABLED !== "false",
+    sweepIntervalMs: Number(process.env.IDLE_SWEEP_INTERVAL_MS || 15000),
+    sweepBatchSize: Number(process.env.IDLE_SWEEP_BATCH_SIZE || 400),
+  },
+
   // Bootstrap admin created by `npm run seed` when it does not already exist.
   seedAdmin: {
     email: process.env.SEED_ADMIN_EMAIL || "admin@sterlingsworks.com",

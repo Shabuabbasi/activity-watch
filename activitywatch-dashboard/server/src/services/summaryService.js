@@ -11,8 +11,11 @@ import {
   getRecentEvents,
 } from "./activityService.js";
 import { domainFromUrl } from "../utils/domain.js";
-
-const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+import { ONLINE_WINDOW_MS } from "../utils/presence.js";
+import { getAttendance, getCompanyAttendance } from "./attendanceService.js";
+import { resolveConfig } from "./configService.js";
+import { buildActivityView } from "./activityViewService.js";
+import * as activityStateRepository from "../repositories/activityStateRepository.js";
 
 export function isOnline(lastSeen) {
   return Boolean(lastSeen) && Date.now() - new Date(lastSeen).getTime() < ONLINE_WINDOW_MS;
@@ -31,27 +34,59 @@ export function sanitizeEvents(events, canViewFullUrls) {
   });
 }
 
-// Full employee dashboard payload for a single user + range.
-export async function buildEmployeeDashboard({ userId, from, to, canViewFullUrls }) {
-  const match = buildMatch({ userId, from, to });
-
-  const [activeIdle, topApps, topWebsites, timeline, productivity, totals] = await Promise.all([
-    getActiveIdleSeconds(match),
-    getTopApps(match, 8),
-    getTopWebsites(match, 8),
-    getTimeline(match),
-    getProductivity(match),
-    getTotals(match),
+// Project the persisted activity state of an employee's devices. The device that
+// reported most recently is the primary one shown on the dashboard.
+async function buildActivityForUser(userId) {
+  const [states, config, devices] = await Promise.all([
+    activityStateRepository.findByUserId(userId),
+    resolveConfig(null),
+    Device.find({ assignedUserId: userId }).select("hostname lastSeen").lean(),
   ]);
+
+  const devicesByHostname = new Map(devices.map((device) => [device.hostname, device]));
+  const views = states.map((state) =>
+    buildActivityView({ state, device: devicesByHostname.get(state.hostname) || null, config })
+  );
+
+  return { current: views[0] || null, devices: views };
+}
+
+// Full employee dashboard payload for a single user + range.
+export async function buildEmployeeDashboard({ userId, from, to, hostname, canViewFullUrls }) {
+  const match = buildMatch({ userId, hostname, from, to });
+
+  const [activeIdle, topApps, topWebsites, timeline, productivity, totals, attendance, activity] =
+    await Promise.all([
+      getActiveIdleSeconds(match),
+      getTopApps(match, 8),
+      getTopWebsites(match, 8),
+      getTimeline(match),
+      getProductivity(match),
+      getTotals(match),
+      getAttendance({ userId, from, to }),
+      buildActivityForUser(userId),
+    ]);
 
   const websites = canViewFullUrls
     ? topWebsites
     : topWebsites.map(({ ...w }) => w); // domains only; getTopWebsites never returns full URLs
 
   return {
+    // Legacy keys: tracked time and the raw active/AFK split from the AFK watcher.
     workingSeconds: activeIdle.workingSeconds,
     activeSeconds: activeIdle.activeSeconds,
     idleSeconds: activeIdle.idleSeconds,
+    // Enterprise attendance: only confirmed idle and breaks are deducted.
+    trackedSeconds: attendance.trackedSeconds,
+    confirmedIdleSeconds: attendance.confirmedIdleSeconds,
+    breakSeconds: attendance.breakSeconds,
+    netWorkingSeconds: attendance.netWorkingSeconds,
+    passiveSeconds: attendance.passiveSeconds,
+    meetingSeconds: attendance.meetingSeconds,
+    idleSessionCount: attendance.idleSessionCount,
+    breakSessionCount: attendance.breakSessionCount,
+    activity: activity.current,
+    activityByDevice: activity.devices,
     topApps,
     topWebsites: websites,
     timeline,
@@ -73,6 +108,8 @@ export async function buildAdminDashboard({ from, to }) {
     topWebsites,
     productivity,
     liveEvents,
+    attendance,
+    config,
   ] = await Promise.all([
     User.find({ role: "employee" }).lean(),
     Device.find().lean(),
@@ -81,6 +118,8 @@ export async function buildAdminDashboard({ from, to }) {
     getTopWebsites(match, 10),
     getProductivity(match),
     getRecentEvents(match, 25),
+    getCompanyAttendance({ from, to }),
+    resolveConfig(null),
   ]);
 
   // A user is "online" if any of their assigned devices reported in recently.
@@ -92,11 +131,32 @@ export async function buildAdminDashboard({ from, to }) {
   // Employees with any activity in range are "active users".
   const activeUserIds = new Set(liveEvents.map((e) => String(e.userId)).filter(Boolean));
 
+  // Activity is the second axis: an online employee can legitimately be idle, and an
+  // offline one is neither working nor idle.
+  const states = await activityStateRepository.findByUserIds(employees.map((e) => e._id));
+  const devicesById = new Map(devices.map((device) => [String(device._id), device]));
+  const activityViews = states.map((state) =>
+    buildActivityView({ state, device: devicesById.get(String(state.deviceId)) || null, config })
+  );
+
+  const activityBreakdown = {};
+  for (const view of activityViews) {
+    activityBreakdown[view.activityState] = (activityBreakdown[view.activityState] || 0) + 1;
+  }
+
   return {
     totalEmployees: employees.length,
     employeesOnline: online,
     employeesOffline: employees.length - online,
     totalWorkHours: Math.round((activeIdle.workingSeconds / 3600) * 10) / 10,
+    netWorkHours: Math.round((attendance.netWorkingSeconds / 3600) * 10) / 10,
+    trackedSeconds: attendance.trackedSeconds,
+    confirmedIdleSeconds: attendance.confirmedIdleSeconds,
+    breakSeconds: attendance.breakSeconds,
+    netWorkingSeconds: attendance.netWorkingSeconds,
+    passiveSeconds: attendance.passiveSeconds,
+    meetingSeconds: attendance.meetingSeconds,
+    activityBreakdown,
     activeUsers: activeUserIds.size,
     topApps,
     topWebsites,
@@ -104,4 +164,56 @@ export async function buildAdminDashboard({ from, to }) {
     liveFeed: sanitizeEvents(liveEvents, false),
     unassignedDevices: devices.filter((d) => !d.assignedUserId).length,
   };
+}
+
+// Employee roster enriched with presence + activity state, used by the admin
+// employee list so both axes are visible at a glance.
+export async function buildEmployeeRoster() {
+  const [users, devices, config] = await Promise.all([
+    User.find().sort({ createdAt: -1 }).lean(),
+    Device.find().select("assignedUserId lastSeen hostname _id").lean(),
+    resolveConfig(null),
+  ]);
+
+  const states = await activityStateRepository.findByUserIds(users.map((u) => u._id));
+  const devicesById = new Map(devices.map((device) => [String(device._id), device]));
+
+  const statesByUser = new Map();
+  for (const state of states) {
+    const key = String(state.userId || "");
+    const view = buildActivityView({
+      state,
+      device: devicesById.get(String(state.deviceId)) || null,
+      config,
+    });
+    const existing = statesByUser.get(key);
+    // Prefer the device that signalled most recently.
+    if (!existing || new Date(view.lastSignalAt || 0) > new Date(existing.lastSignalAt || 0)) {
+      statesByUser.set(key, view);
+    }
+  }
+
+  const devicesByUser = new Map();
+  for (const device of devices) {
+    if (!device.assignedUserId) continue;
+    const key = String(device.assignedUserId);
+    devicesByUser.set(key, [...(devicesByUser.get(key) || []), device]);
+  }
+
+  return users.map((user) => {
+    const key = String(user._id);
+    const owned = devicesByUser.get(key) || [];
+    return {
+      id: user._id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      status: user.status,
+      permissions: user.permissions,
+      lastLoginAt: user.lastLoginAt,
+      deviceCount: owned.length,
+      online: owned.some((d) => isOnline(d.lastSeen)),
+      activity: statesByUser.get(key) || null,
+    };
+  });
 }

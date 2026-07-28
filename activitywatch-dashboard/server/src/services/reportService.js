@@ -4,12 +4,12 @@ import PDFDocument from "pdfkit";
 import { User } from "../models/User.js";
 import {
   buildMatch,
-  getActiveIdleSeconds,
   getTopApps,
   getTopWebsites,
   getProductivity,
 } from "./activityService.js";
 import { formatDuration } from "../utils/time.js";
+import { getAttendance, getAttendanceForUsers } from "./attendanceService.js";
 
 // Build a structured report for one employee or the whole company.
 export async function buildReport({ scope, userId, from, to }) {
@@ -19,21 +19,31 @@ export async function buildReport({ scope, userId, from, to }) {
 
   // Company-wide: one row per employee plus company totals.
   const employees = await User.find({ role: "employee" }).lean();
+  const attendanceByUser = await getAttendanceForUsers({
+    userIds: employees.map((emp) => emp._id),
+    from,
+    to,
+  });
+
   const rows = await Promise.all(
     employees.map(async (emp) => {
       const match = buildMatch({ userId: emp._id, from, to });
-      const [activeIdle, productivity] = await Promise.all([
-        getActiveIdleSeconds(match),
-        getProductivity(match),
-      ]);
+      const productivity = await getProductivity(match);
+      const attendance = attendanceByUser.get(String(emp._id));
       return {
         employee: emp.name,
         email: emp.email,
-        workingTime: formatDuration(activeIdle.workingSeconds),
-        activeTime: formatDuration(activeIdle.activeSeconds),
-        idleTime: formatDuration(activeIdle.idleSeconds),
+        // Tracked time, kept under the original column name for compatibility.
+        workingTime: formatDuration(attendance.trackedSeconds),
+        activeTime: formatDuration(attendance.activeSeconds),
+        idleTime: formatDuration(attendance.afkSeconds),
+        netWorkingTime: formatDuration(attendance.netWorkingSeconds),
+        confirmedIdleTime: formatDuration(attendance.confirmedIdleSeconds),
+        breakTime: formatDuration(attendance.breakSeconds),
+        meetingTime: formatDuration(attendance.meetingSeconds),
         productivityScore: productivity.score,
-        workingSeconds: activeIdle.workingSeconds,
+        workingSeconds: attendance.trackedSeconds,
+        netWorkingSeconds: attendance.netWorkingSeconds,
       };
     })
   );
@@ -42,15 +52,15 @@ export async function buildReport({ scope, userId, from, to }) {
     scope,
     from,
     to,
-    rows: rows.sort((a, b) => b.workingSeconds - a.workingSeconds),
+    rows: rows.sort((a, b) => b.netWorkingSeconds - a.netWorkingSeconds),
   };
 }
 
 async function buildEmployeeReport({ userId, from, to }) {
   const user = await User.findById(userId).lean();
   const match = buildMatch({ userId, from, to });
-  const [activeIdle, topApps, topWebsites, productivity] = await Promise.all([
-    getActiveIdleSeconds(match),
+  const [attendance, topApps, topWebsites, productivity] = await Promise.all([
+    getAttendance({ userId, from, to }),
     getTopApps(match, 15),
     getTopWebsites(match, 15),
     getProductivity(match),
@@ -62,9 +72,14 @@ async function buildEmployeeReport({ userId, from, to }) {
     from,
     to,
     summary: {
-      workingTime: formatDuration(activeIdle.workingSeconds),
-      activeTime: formatDuration(activeIdle.activeSeconds),
-      idleTime: formatDuration(activeIdle.idleSeconds),
+      workingTime: formatDuration(attendance.trackedSeconds),
+      activeTime: formatDuration(attendance.activeSeconds),
+      idleTime: formatDuration(attendance.afkSeconds),
+      netWorkingTime: formatDuration(attendance.netWorkingSeconds),
+      confirmedIdleTime: formatDuration(attendance.confirmedIdleSeconds),
+      breakTime: formatDuration(attendance.breakSeconds),
+      passiveTime: formatDuration(attendance.passiveSeconds),
+      meetingTime: formatDuration(attendance.meetingSeconds),
       productivityScore: productivity.score,
     },
     rows: topApps.map((a) => ({
@@ -118,9 +133,13 @@ export function toPdf(report) {
     if (report.summary) {
       doc.fontSize(12).text("Summary");
       doc.fontSize(10)
-        .text(`Working time: ${report.summary.workingTime}`)
+        .text(`Tracked time: ${report.summary.workingTime}`)
+        .text(`Net working time: ${report.summary.netWorkingTime}`)
         .text(`Active time: ${report.summary.activeTime}`)
-        .text(`Idle time: ${report.summary.idleTime}`)
+        .text(`Passive (reading/reviewing): ${report.summary.passiveTime}`)
+        .text(`Meeting time: ${report.summary.meetingTime}`)
+        .text(`Confirmed idle: ${report.summary.confirmedIdleTime}`)
+        .text(`Break time: ${report.summary.breakTime}`)
         .text(`Productivity: ${report.summary.productivityScore}%`);
       doc.moveDown(0.6);
     }

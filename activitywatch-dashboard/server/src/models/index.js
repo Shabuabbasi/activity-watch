@@ -5,3 +5,7 @@ export { Session } from "./Session.js";
 export { AuditLog, recordAudit } from "./AuditLog.js";
 export { Category } from "./Category.js";
 export { Report } from "./Report.js";
+export { IdleSession } from "./IdleSession.js";
+export { BreakSession } from "./BreakSession.js";
+export { IdleConfig } from "./IdleConfig.js";
+export { ActivityState } from "./ActivityState.js";

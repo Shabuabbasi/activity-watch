@@ -1,24 +1,26 @@
 import { useState } from "react";
 import { api } from "../lib/api";
 import { useApi } from "../lib/useApi";
+import { useLiveActivityState } from "../lib/socket";
 import { formatDuration } from "../lib/format";
 import type { EmployeeDashboard } from "../lib/types";
 import type { Period } from "../lib/types";
-import { PageHeader, StatCard, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner } from "../components/ui";
+import { PageHeader, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner } from "../components/ui";
 import { RangePicker } from "../components/RangePicker";
 import { TimelineChart } from "../components/TimelineChart";
 import { DomainLink } from "../components/DomainLink";
 import { LiveFeed } from "../components/LiveFeed";
+import { ActivityStatus, BreakActions, BreakBanner } from "../components/ActivityStatus";
+import { AttendanceBreakdown, AttendanceStatCards } from "../components/AttendanceCards";
 
 export function Dashboard() {
   const [period, setPeriod] = useState<Period>("day");
-  const { data, loading, error } = useApi<EmployeeDashboard>(
+  const { data, loading, error, reload } = useApi<EmployeeDashboard>(
     () => api.get<EmployeeDashboard>("/api/me/dashboard", { period }),
     [period]
   );
 
-  const activeTotal = (data?.activeSeconds || 0) + (data?.idleSeconds || 0);
-  const activePct = activeTotal ? Math.round(((data?.activeSeconds || 0) / activeTotal) * 100) : 0;
+  const activity = useLiveActivityState(data?.activity || null);
 
   return (
     <div>
@@ -32,16 +34,24 @@ export function Dashboard() {
       ) : (
         data && (
           <div className="flex flex-col gap-5">
+            <BreakBanner view={activity} onResumed={reload} />
+
+            <SectionCard title="Right now">
+              <ActivityStatus view={activity}>
+                <BreakActions view={activity} onChanged={reload} />
+              </ActivityStatus>
+            </SectionCard>
+
             <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              <StatCard label="Working time" value={formatDuration(data.workingSeconds)} />
-              <StatCard label="Active time" value={formatDuration(data.activeSeconds)} hint={`${activePct}% of tracked`} accent />
-              <StatCard label="Idle time" value={formatDuration(data.idleSeconds)} />
-              <StatCard label="Events tracked" value={data.totals.events.toLocaleString()} />
+              <AttendanceStatCards data={data} />
             </div>
 
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
               <SectionCard title="Activity timeline">
                 <TimelineChart data={data.timeline.hours} />
+              </SectionCard>
+              <SectionCard title="How your time is counted">
+                <AttendanceBreakdown data={data} />
               </SectionCard>
               <SectionCard title="Productivity">
                 <div className="flex flex-col items-center gap-4">

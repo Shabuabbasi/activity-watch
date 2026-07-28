@@ -42,3 +42,11 @@ export function emitActivity(eventDoc) {
   io.to("admins").emit("activity-event", safe);
   if (eventDoc.userId) io.to(`user:${eventDoc.userId}`).emit("activity-event", safe);
 }
+
+// Broadcast an activity state change (working / passive / meeting / idle / break) on
+// the same rooms as the activity feed.
+export function emitActivityState(view) {
+  if (!io || !view) return;
+  io.to("admins").emit("activity-state", view);
+  if (view.userId) io.to(`user:${view.userId}`).emit("activity-state", view);
+}
