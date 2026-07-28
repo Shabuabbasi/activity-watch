@@ -1,8 +1,9 @@
 import json
 import logging
+import ssl
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -12,6 +13,33 @@ logger = logging.getLogger(__name__)
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="backend-forwarder")
 _pending_requests = BoundedSemaphore(value=100)
+_ssl_context: Optional[ssl.SSLContext] = None
+
+
+def _get_ssl_context() -> ssl.SSLContext:
+    """Build an SSL context that works inside the PyInstaller macOS bundle.
+
+    Frozen Python often cannot see macOS system CA roots, which surfaces as
+    CERTIFICATE_VERIFY_FAILED when posting to the dashboard over HTTPS.
+    Prefer certifi's CA bundle when available.
+    """
+    global _ssl_context
+    if _ssl_context is not None:
+        return _ssl_context
+
+    cafile = None
+    try:
+        import certifi
+
+        cafile = certifi.where()
+    except Exception:
+        cafile = None
+
+    if cafile:
+        _ssl_context = ssl.create_default_context(cafile=cafile)
+    else:
+        _ssl_context = ssl.create_default_context()
+    return _ssl_context
 
 
 def send_heartbeat(url: str, bucket_id: str, event: Event) -> None:
@@ -52,7 +80,7 @@ def _post_event(url: str, payload: Dict[str, Any]) -> None:
         method="POST",
     )
     try:
-        with urlopen(request, timeout=10):
+        with urlopen(request, timeout=10, context=_get_ssl_context()):
             pass
     except (OSError, URLError) as error:
         logger.warning("Failed to send ActivityWatch event to backend: %s", error)

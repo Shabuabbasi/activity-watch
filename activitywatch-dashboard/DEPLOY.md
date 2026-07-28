@@ -412,8 +412,8 @@ See `scripts/enterprise/README.md` for full details.
 
 Employee flow:
 
-1. Install the app (Mac: open DMG; Windows: run setup.exe — enable start-on-login if offered).
-2. Run the matching `scripts/enterprise/postinstall-*` script once (or bake `backend_url` into `aw-server` defaults before packaging).
+1. Install the app (Mac: open DMG and run **Setup SterlingsWorks.command**; Windows: run setup.exe — enable start-on-login if offered).
+2. Mac Setup (or `postinstall-mac.sh`) configures `backend_url` **and** installs the bundled Activity Check popup agent. You can still bake `backend_url` into `aw-server` defaults before packaging.
 3. On macOS, grant **Accessibility** (and Screen Recording if prompted).
 4. Admin: open **Devices**, assign the hostname to an employee.
 
@@ -421,50 +421,49 @@ After events arrive, assign each hostname on the **Devices** page.
 
 ---
 
-## 8b. Install the desktop idle agent (Activity Check popup)
+## 8b. Activity Check popup agent (bundled in the Mac DMG)
 
-The idle agent is separate from ActivityWatch. It reads the local `aw-server` **read-only** on
-`http://localhost:5600`, shows the native **Activity Check** popup, and posts decisions to
-`/api/idle/*`. It is Python with **no third-party dependencies**, so the system `python3` is enough.
+On macOS, the idle/popup agent is **bundled inside** `ActivityWatch.app`:
 
-Idle detection works without it — the server confirms unanswered idleness after the countdown —
-but employees will not see a prompt and cannot start a break from the desktop.
-
-**Install on a macOS employee machine (as that employee's user, not root):**
-
-```bash
-cd /path/to/activity-watch/activity-watch/enterprise-agent
-./install-macos.sh --api-url https://YOUR_DOMAIN
-# with a shared secret (must match AGENT_TOKEN on the server):
-./install-macos.sh --api-url https://YOUR_DOMAIN --agent-token PASTE_THE_SAME_TOKEN
+```text
+/Applications/ActivityWatch.app/Contents/Resources/enterprise-agent/
 ```
 
-That installs a LaunchAgent so the agent starts at login. Verify:
+**Setup SterlingsWorks.command** (on the DMG) or `postinstall-mac.sh` installs it as a LaunchAgent automatically. You normally do **not** need a separate agent install.
+
+Manual / reconfigure:
+
+```bash
+/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh https://YOUR_DOMAIN/api/events/ingest
+# with shared secret (must match AGENT_TOKEN on the server):
+AGENT_TOKEN=PASTE_THE_SAME_TOKEN \
+  /Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh \
+  https://YOUR_DOMAIN/api/events/ingest
+```
+
+Verify:
 
 ```bash
 launchctl list | grep sterlings
 tail -f ~/Library/Logs/sterlings-idle-agent.log
 ```
 
-Run in the foreground instead, for testing:
+Dev / foreground test from the repo:
 
 ```bash
-cd /path/to/activity-watch/activity-watch/enterprise-agent
+cd enterprise-agent
 python3 -m sterlings_idle_agent --api-url https://YOUR_DOMAIN --log-level DEBUG
 ```
 
-Uninstall:
+Uninstall popup only:
 
 ```bash
-./uninstall-macos.sh
+/Applications/ActivityWatch.app/Contents/Resources/enterprise-agent/uninstall-macos.sh
 ```
 
-Order matters: the hostname must already be a **known, assigned device**. Start ActivityWatch
-first so the machine appears under **Devices**, assign it to an employee, then install the agent.
-Until then the agent logs a clear `unknown device hostname` warning and keeps retrying.
+Order matters: Start ActivityWatch first so the machine appears under **Devices**, assign it to an employee, then the popup can resolve. Until assigned, the agent logs `unknown device hostname` and keeps retrying.
 
-Windows and Linux popup backends are implemented in the same agent; only macOS ships an
-installer today (see `enterprise-agent/README.md`).
+Windows and Linux popup backends exist in the same agent code; only macOS ships the bundled installer in the DMG today (see `enterprise-agent/README.md`).
 
 ### Screen off vs sleep — what admins should expect
 
