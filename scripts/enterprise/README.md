@@ -160,19 +160,23 @@ Manual reconfigure:
 ## Employee flow
 
 1. Install **ActivityWatch.dmg** (Mac) or **sterlingsworks-agent-setup.exe** (Windows).
-2. Windows setup already points at your server; Mac may need `postinstall-mac.sh`.
-3. macOS: allow **Accessibility** (and Screen Recording if asked).
-4. Admin dashboard → **Devices** → assign hostname to employee.
+2. **Mac (one package):** open the DMG → double-click **Setup SterlingsWorks.command**  
+   (copies the app, sets `backend_url`, and installs the Activity Check popup agent).
+3. Or Mac manual: drag app to Applications, then run  
+   `/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh`
+4. macOS: allow **Accessibility** (and Screen Recording if asked).
+5. Admin dashboard → **Devices** → assign hostname to employee.
+6. Popup agent log: `tail -f ~/Library/Logs/sterlings-idle-agent.log`
 
 ## Files in this folder
 
 | File | Purpose |
 |------|---------|
 | `build-mac.sh` | Build Mac zip |
-| `make-dmg-from-zip.sh` | Wrap zip folder into `.app` + `.dmg` |
+| `make-dmg-from-zip.sh` | Wrap zip folder into `.app` + `.dmg` (bundles popup agent) |
 | `build-windows.ps1` | Build Windows zip + `sterlingsworks-agent-setup.exe` |
 | `sterlingsworks-setup.iss` | Inno Setup script (branded Windows installer) |
-| `postinstall-mac.sh` | Configure Mac ingest URL |
+| `postinstall-mac.sh` | Configure Mac ingest URL **and** install popup agent |
 | `postinstall-windows.ps1` | Configure Windows ingest URL |
 
 Workflow: `.github/workflows/enterprise-windows.yml`

@@ -4,6 +4,7 @@
 import os
 
 import aw_core
+import certifi
 import flask_restx
 
 aw_core_path = os.path.dirname(aw_core.__file__)
@@ -22,8 +23,10 @@ a = Analysis(
         (os.path.join(restx_path, "templates"), "flask_restx/templates"),
         (os.path.join(restx_path, "static"), "flask_restx/static"),
         (os.path.join(aw_core_path, "schemas"), "aw_core/schemas"),
+        # Bundled CA roots so HTTPS forwarding works in the frozen macOS app.
+        (certifi.where(), "certifi"),
     ],
-    hiddenimports=[],
+    hiddenimports=["certifi"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

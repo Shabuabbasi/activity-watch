@@ -5,8 +5,8 @@
 # when the executable is in Contents/MacOS/. Layout:
 #   Contents/MacOS/aw-qt          ← only the executable
 #   Contents/Frameworks/*         ← Python, Qt, watchers, base_library.zip, …
-#
-# Prefer official path when it works: `make dist/ActivityWatch.app && make dist/ActivityWatch.dmg`
+#   Contents/Resources/enterprise-agent/  ← Activity Check popup agent
+#   Contents/Resources/enterprise/        ← postinstall helper
 #
 # Prerequisites: run `SKIP_DMG=1 ./scripts/enterprise/build-mac.sh` first
 # Usage:
@@ -18,40 +18,92 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 SRC="$ROOT/dist/activitywatch"
+AW_QT_SRC="$ROOT/aw-qt/dist/aw-qt"
 APP="$ROOT/dist/ActivityWatch.app"
 DMG="$ROOT/dist/ActivityWatch.dmg"
 ICON="$ROOT/aw-qt/media/logo/logo.icns"
+AGENT_SRC="$ROOT/enterprise-agent"
+POSTINSTALL_SRC="$ROOT/scripts/enterprise/postinstall-mac.sh"
 
 if [[ ! -d "$SRC" ]]; then
   echo "ERROR: $SRC not found. Run build-mac.sh / make package first."
   exit 1
 fi
 
-if [[ ! -x "$SRC/aw-qt" && ! -f "$SRC/aw-qt" ]]; then
-  echo "ERROR: $SRC/aw-qt missing — package looks incomplete."
-  ls -la "$SRC" | head -30
+if [[ ! -x "$AW_QT_SRC/aw-qt" ]]; then
+  echo "==> Building standalone aw-qt (merged dist/activitywatch/aw-qt crashes on macOS)"
+  make --directory=aw-qt package
+fi
+
+if [[ ! -x "$AW_QT_SRC/aw-qt" ]]; then
+  echo "ERROR: $AW_QT_SRC/aw-qt missing — run: make --directory=aw-qt package"
   exit 1
 fi
 
-echo "==> Building $APP (MacOS/aw-qt + Frameworks/* — PyInstaller .app layout)"
+if [[ ! -x "$SRC/aw-server/aw-server" ]]; then
+  echo "ERROR: $SRC/aw-server/aw-server missing — package looks incomplete."
+  exit 1
+fi
+
+if [[ ! -d "$AGENT_SRC/sterlings_idle_agent" ]]; then
+  echo "ERROR: $AGENT_SRC missing — cannot bundle Activity Check popup agent."
+  exit 1
+fi
+
+if [[ ! -f "$POSTINSTALL_SRC" ]]; then
+  echo "ERROR: $POSTINSTALL_SRC missing."
+  exit 1
+fi
+
+echo "==> Building $APP (standalone aw-qt tray + bundled aw-server/watchers)"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks/aw-qt-app" "$APP/Contents/Resources"
 
-rsync -a --delete "$SRC/" "$APP/Contents/Frameworks/"
-mv "$APP/Contents/Frameworks/aw-qt" "$APP/Contents/MacOS/aw-qt"
-chmod +x "$APP/Contents/MacOS/aw-qt"
-
-# aw-qt discovers bundled modules under MacOS/ (and its own dir), not Frameworks/.
-# Symlink the PyInstaller module folders so MacOS/aw-* resolves into Frameworks.
+# Watchers + server from the merged package; tray from standalone aw-qt build.
+rsync -a --delete "$AW_QT_SRC/" "$APP/Contents/Frameworks/aw-qt-app/"
+chmod +x "$APP/Contents/Frameworks/aw-qt-app/aw-qt"
 for mod in aw-server aw-watcher-afk aw-watcher-window aw-watcher-input; do
-  if [[ -d "$APP/Contents/Frameworks/$mod" ]]; then
-    ln -sfn "../Frameworks/$mod" "$APP/Contents/MacOS/$mod"
+  if [[ -d "$SRC/$mod" ]]; then
+    rsync -a --delete "$SRC/$mod/" "$APP/Contents/Frameworks/$mod/"
+    ln -sfn "../$mod" "$APP/Contents/Frameworks/aw-qt-app/$mod"
   fi
 done
+
+# Finder launches MacOS/aw-qt; run the standalone tray binary from aw-qt-app/.
+cat > "$APP/Contents/MacOS/aw-qt" <<'LAUNCHER'
+#!/bin/bash
+set -euo pipefail
+APP_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$APP_ROOT/Frameworks/aw-qt-app"
+exec "$APP_ROOT/Frameworks/aw-qt-app/aw-qt" "$@"
+LAUNCHER
+chmod +x "$APP/Contents/MacOS/aw-qt"
 
 if [[ -f "$ICON" ]]; then
   cp "$ICON" "$APP/Contents/Resources/logo.icns"
 fi
+
+echo "==> Bundling Activity Check agent into Resources/enterprise-agent"
+mkdir -p "$APP/Contents/Resources/enterprise"
+rsync -a --delete \
+  --exclude '__pycache__' \
+  --exclude '*.pyc' \
+  --exclude '.DS_Store' \
+  "$AGENT_SRC/" "$APP/Contents/Resources/enterprise-agent/"
+chmod +x "$APP/Contents/Resources/enterprise-agent/install-macos.sh" \
+  "$APP/Contents/Resources/enterprise-agent/uninstall-macos.sh" \
+  "$APP/Contents/Resources/enterprise-agent/run-agent.sh" || true
+if [[ -f "$APP/Contents/Resources/enterprise-agent/bin/macos-countdown-alert" ]]; then
+  chmod +x "$APP/Contents/Resources/enterprise-agent/bin/macos-countdown-alert"
+fi
+
+cp "$POSTINSTALL_SRC" "$APP/Contents/Resources/enterprise/postinstall-mac.sh"
+chmod +x "$APP/Contents/Resources/enterprise/postinstall-mac.sh"
+for plist in com.sterlingsworks.activitywatch.server.plist \
+  com.sterlingsworks.activitywatch.afk.plist \
+  com.sterlingsworks.activitywatch.window.plist; do
+  cp "$ROOT/scripts/enterprise/$plist" "$APP/Contents/Resources/enterprise/$plist"
+done
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -87,9 +139,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 
 # Sanity checks — incomplete copies previously caused silent crashes.
-test -f "$APP/Contents/Frameworks/Python" || { echo "ERROR: Frameworks/Python missing"; exit 1; }
-test -x "$APP/Contents/MacOS/aw-qt" || { echo "ERROR: MacOS/aw-qt missing"; exit 1; }
+test -x "$APP/Contents/Frameworks/aw-qt-app/aw-qt" || { echo "ERROR: aw-qt-app/aw-qt missing"; exit 1; }
+test -x "$APP/Contents/Frameworks/aw-server/aw-server" || { echo "ERROR: Frameworks/aw-server missing"; exit 1; }
+test -x "$APP/Contents/MacOS/aw-qt" || { echo "ERROR: MacOS launcher missing"; exit 1; }
 test -d "$APP/Contents/Frameworks/aw-server" || { echo "ERROR: Frameworks/aw-server missing"; exit 1; }
+test -d "$APP/Contents/Resources/enterprise-agent/sterlings_idle_agent" \
+  || { echo "ERROR: bundled enterprise-agent missing"; exit 1; }
+test -x "$APP/Contents/Resources/enterprise/postinstall-mac.sh" \
+  || { echo "ERROR: bundled postinstall missing"; exit 1; }
 
 echo "==> Creating $DMG"
 rm -f "$DMG"
@@ -99,17 +156,109 @@ mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/ActivityWatch.app"
 ln -s /Applications "$STAGE/Applications"
 
+# Double-click helper: copy app to /Applications, configure ingest + popup agent.
+cat > "$STAGE/Setup SterlingsWorks.command" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+APP_SRC="$HERE/ActivityWatch.app"
+APP_DST="/Applications/ActivityWatch.app"
+DEFAULT_URL="https://api-activity.sterlingstech.com/api/events/ingest"
+BACKEND_URL="${1:-${BACKEND_URL:-$DEFAULT_URL}}"
+
+echo "Sterlings Works — Mac setup"
+echo
+
+if [[ ! -d "$APP_SRC" ]]; then
+  echo "ERROR: ActivityWatch.app not found next to this Setup script."
+  read -r -p "Press Enter to close…" _
+  exit 1
+fi
+
+echo "==> Installing ActivityWatch.app to /Applications"
+rm -rf "$APP_DST"
+cp -R "$APP_SRC" "$APP_DST"
+xattr -cr "$APP_DST" 2>/dev/null || true
+
+POSTINSTALL="$APP_DST/Contents/Resources/enterprise/postinstall-mac.sh"
+if [[ ! -x "$POSTINSTALL" ]]; then
+  echo "ERROR: bundled postinstall missing at $POSTINSTALL"
+  read -r -p "Press Enter to close…" _
+  exit 1
+fi
+
+echo "==> Configuring backend + Activity Check popup"
+"$POSTINSTALL" "$BACKEND_URL"
+
+echo
+echo "Done."
+echo "  1. Open /Applications/ActivityWatch.app (right-click → Open if blocked)."
+echo "  2. Allow Accessibility under System Settings → Privacy & Security."
+echo "  3. In the dashboard, assign this Mac under Admin → Devices."
+echo
+read -r -p "Press Enter to close…" _
+EOF
+chmod +x "$STAGE/Setup SterlingsWorks.command"
+
 cat > "$STAGE/README.txt" <<'EOF'
-Sterlings Works — ActivityWatch agent (macOS)
+Sterlings Works — ActivityWatch + Activity Check (macOS)
 
-1. Drag ActivityWatch.app to Applications (do NOT run from this DMG window).
-2. Eject this disk image (sidebar eject button).
-3. Open /Applications/ActivityWatch.app (right-click → Open if Gatekeeper blocks it).
-4. Allow Accessibility under System Settings → Privacy & Security.
-5. Run postinstall (or ask IT) for backend_url:
-     ./scripts/enterprise/postinstall-mac.sh
+IMPORTANT (Gatekeeper / "damaged" / unidentified developer)
+----------------------------------------------------------
+This build is not Apple-notarized yet. After download, macOS may say
+ActivityWatch is "damaged" or block Setup SterlingsWorks.command.
+That is quarantine — not a real corrupt file. Fix with Terminal:
 
-You can delete ActivityWatch.dmg from Applications after installing — keep only ActivityWatch.app.
+  1. Drag ActivityWatch.app to Applications
+  2. Open Terminal and paste:
+
+xattr -cr /Applications/ActivityWatch.app
+/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh
+open /Applications/ActivityWatch.app
+
+  3. Allow Accessibility under System Settings → Privacy & Security
+  4. Admin: assign this Mac under Devices on the dashboard
+
+If you prefer the Setup script:
+  - Right-click "Setup SterlingsWorks.command" → Open → Open
+  - Or: xattr -cr "/Volumes/ActivityWatch/Setup SterlingsWorks.command"
+    then double-click it
+
+This package includes:
+- ActivityWatch (tracking + event forwarder)
+- Activity Check popup agent (idle / break prompt)
+
+You can delete the DMG after install — keep only ActivityWatch.app.
+EOF
+
+cat > "$STAGE/FIX-IF-BLOCKED.txt" <<'EOF'
+If macOS says ActivityWatch is "damaged" or Setup is blocked:
+
+Open Terminal and run:
+
+xattr -cr /Applications/ActivityWatch.app
+/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh
+open /Applications/ActivityWatch.app
+
+(If the app is still only on the DMG, drag it to Applications first.)
+
+If ActivityWatch opens then immediately quits ("aw-qt quit unexpectedly"):
+
+1. Check chip: Apple menu → About This Mac
+   - Apple Silicon (M1/M2/M3): install Rosetta, then retry:
+       softwareupdate --install-rosetta --agree-to-license
+   - This DMG was built for Intel (x86_64). Rosetta is required on Apple Silicon
+     until we ship a native arm64 build.
+
+2. Run from Terminal to see errors:
+       /Applications/ActivityWatch.app/Contents/MacOS/aw-qt
+
+3. Fallback (tracking only, no tray icon):
+       cd /Applications/ActivityWatch.app/Contents/Frameworks
+       ./aw-server &
+       ./aw-watcher-afk &
+       ./aw-watcher-window &
+   The popup agent still works if aw-server is running on localhost:5600.
 EOF
 
 hdiutil create \
@@ -126,9 +275,13 @@ echo "Done:"
 ls -lh "$DMG"
 echo
 echo "Reinstall locally:"
+echo "  open \"$DMG\""
+echo "  # then double-click Setup SterlingsWorks.command"
+echo "  # or:"
 echo "  rm -rf /Applications/ActivityWatch.app"
 echo "  cp -R \"$APP\" /Applications/"
 echo "  xattr -c /Applications/ActivityWatch.app"
+echo "  /Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh"
 echo "  open /Applications/ActivityWatch.app"
 echo
 echo "Distribute: $DMG"
