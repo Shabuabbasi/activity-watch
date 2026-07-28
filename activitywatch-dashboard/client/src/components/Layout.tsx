@@ -12,6 +12,7 @@ interface NavItem {
 
 const EMPLOYEE_NAV: NavItem[] = [
   { to: "/", label: "Dashboard", icon: "grid", end: true },
+  { to: "/activity", label: "Idle & Attendance", icon: "pulse" },
   { to: "/applications", label: "Applications", icon: "apps" },
   { to: "/websites", label: "Websites", icon: "globe" },
   { to: "/reports", label: "Reports", icon: "report" },
@@ -23,6 +24,7 @@ const ADMIN_NAV: NavItem[] = [
   { to: "/admin", label: "Company", icon: "grid", end: true },
   { to: "/admin/employees", label: "Employees", icon: "users" },
   { to: "/admin/devices", label: "Devices", icon: "device" },
+  { to: "/admin/idle-settings", label: "Idle policy", icon: "clock" },
   { to: "/reports", label: "Reports", icon: "report" },
   { to: "/profile", label: "Profile", icon: "user" },
   { to: "/settings", label: "Settings", icon: "cog" },
@@ -37,6 +39,8 @@ const ICONS: Record<string, string> = {
   cog: "M12 15a3 3 0 100-6 3 3 0 000 6zM19 12a7 7 0 00-.1-1l2-1.5-2-3.5-2.4 1a7 7 0 00-1.7-1L14 2h-4l-.8 2.5a7 7 0 00-1.7 1l-2.4-1-2 3.5L3.1 11a7 7 0 000 2l-2 1.5 2 3.5 2.4-1a7 7 0 001.7 1L10 22h4l.8-2.5a7 7 0 001.7-1l2.4 1 2-3.5-2-1.5a7 7 0 00.1-1z",
   users: "M9 12a4 4 0 100-8 4 4 0 000 8zM1 21a7 7 0 0114 0M17 11a3 3 0 100-6M17 8a7 7 0 016 6",
   device: "M4 5h16v10H4zM2 19h20M9 15v4M15 15v4",
+  pulse: "M3 12h3.5l2.5 6 3.5-14 2.5 8h6",
+  clock: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7.5V12l3 2",
 };
 
 function Icon({ name }: { name: string }) {

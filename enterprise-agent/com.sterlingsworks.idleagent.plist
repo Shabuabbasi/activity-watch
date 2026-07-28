@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent template for the Sterlings Works idle agent.
+
+  install-macos.sh substitutes the @TOKENS@ and copies the result to
+  ~/Library/LaunchAgents/com.sterlingsworks.idleagent.plist. It is a LaunchAgent
+  (not a LaunchDaemon) because the agent must draw a dialog in the user's GUI
+  session; LimitLoadToSessionType Aqua keeps it out of ssh and pre-login contexts.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.sterlingsworks.idleagent</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PYTHON@</string>
+		<string>-m</string>
+		<string>sterlings_idle_agent</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>@AGENT_DIR@</string>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONPATH</key>
+		<string>@AGENT_DIR@</string>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<!-- Restart on a crash, but respect a clean exit-zero shutdown at logout. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+
+	<key>ProcessType</key>
+	<string>Interactive</string>
+
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+
+	<key>StandardOutPath</key>
+	<string>@LOG_PATH@</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_PATH@</string>
+</dict>
+</plist>

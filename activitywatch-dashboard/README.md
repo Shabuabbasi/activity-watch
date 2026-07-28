@@ -35,23 +35,29 @@ also backfills historical events for that machine. No per-machine configuration 
 ```
 activitywatch-dashboard/
 ├── server/                 # Express + Mongoose + Socket.io API
+│   ├── src/
+│   │   ├── config/         # env loading
+│   │   ├── db/             # connection + idempotent migrations
+│   │   ├── models/         # User, Device, ActivityEvent, Session, AuditLog, Category, Report,
+│   │   │                   #   IdleSession, BreakSession, IdleConfig, ActivityState
+│   │   ├── repositories/   # all Mongoose access for the idle/attendance collections
+│   │   ├── middleware/     # auth (JWT), agent auth, rbac, rate limiting, validation, errors
+│   │   ├── utils/          # bcrypt, jwt, domain parsing, productivity, time, presence, idle defaults
+│   │   ├── services/       # activity aggregation, dashboards, reports, idle state machine,
+│   │   │                   #   idle orchestration, meeting/reading detection, attendance, sweeper
+│   │   ├── controllers/    # thin idle / break / idle-config controllers
+│   │   ├── routes/         # ingest, auth, me, admin, reports, idle, breaks, idleConfig
+│   │   ├── sockets/        # authenticated live activity + activity-state feed
+│   │   ├── app.js          # express app assembly
+│   │   ├── index.js        # bootstrap
+│   │   └── seed.js         # create bootstrap admin
+│   └── test/               # unit tests (node:test) for the state machine + working time
+├── client/                 # Vite + React + TypeScript + Tailwind SPA
 │   └── src/
-│       ├── config/         # env loading
-│       ├── db/             # connection + idempotent migrations
-│       ├── models/         # User, Device, ActivityEvent, Session, AuditLog, Category, Report
-│       ├── middleware/     # auth (JWT), rbac, rate limiting, validation, errors
-│       ├── utils/          # bcrypt, jwt, domain parsing, productivity scoring, time
-│       ├── services/       # activity aggregation, dashboards, reports (CSV/XLSX/PDF)
-│       ├── routes/         # ingest, auth, me (employee), admin, reports
-│       ├── sockets/        # authenticated live activity feed
-│       ├── app.js          # express app assembly
-│       ├── index.js        # bootstrap
-│       └── seed.js         # create bootstrap admin
-└── client/                 # Vite + React + TypeScript + Tailwind SPA
-    └── src/
-        ├── lib/            # api client, auth context, socket hook, types
-        ├── components/     # layout, charts, reusable UI
-        └── pages/          # login, employee + admin dashboards, reports, etc.
+│       ├── lib/            # api client, auth context, socket hooks, types
+│       ├── components/     # layout, charts, activity badges, reusable UI
+│       └── pages/          # login, employee + admin dashboards, activity, reports, idle settings
+└── ../enterprise-agent/    # desktop idle agent (Python, macOS-first) — popup + local signals
 ```
 
 ## Deploy to a server
@@ -93,6 +99,27 @@ normally on each employee machine, then assign the device to an employee under *
 For Mac/Windows employee installers and one-shot config scripts, see
 [`../scripts/enterprise/README.md`](../scripts/enterprise/README.md) and **DEPLOY.md §8**.
 
+### 4. Install the desktop idle agent (optional but recommended)
+
+The agent shows the native **Activity Check** popup and reports local input recency. Without it,
+idle detection still works from the forwarded AFK events — employees just never see a prompt, and
+unanswered idleness is confirmed by the server after the countdown.
+
+```bash
+cd ../enterprise-agent
+./install-macos.sh --api-url http://localhost:4000
+```
+
+See [`../enterprise-agent/README.md`](../enterprise-agent/README.md) for foreground testing,
+configuration, logs and uninstall.
+
+### 5. Run the tests
+
+```bash
+cd server && npm test          # idle state machine, classification, working-time maths
+cd ../client && npm run typecheck && npm run build
+```
+
 ## Roles
 
 - **Admin** — company dashboard, all employees, live/historical activity, device assignment,
@@ -100,6 +127,124 @@ For Mac/Windows employee installers and one-shot config scripts, see
 - **Employee** — only their own dashboard, applications, websites, timeline, productivity, and
   reports. Employees can never access another employee's data (enforced server-side; every
   `/api/me/*` query is hard-scoped to the token's user id).
+
+## Idle & attendance
+
+The platform separates **presence** from **activity**. They are different questions and the
+UI shows both:
+
+| Axis | Values | Source |
+| --- | --- | --- |
+| Presence | `online` / `offline` | `Device.lastSeen` within 5 minutes (`isOnline`, unchanged) |
+| Activity | `working`, `passive_work`, `possible_idle`, `meeting`, `confirmed_idle`, `break`, `offline` | idle state machine |
+
+**"No keyboard or mouse input" does not mean "not working."** Reading docs, reviewing a diff,
+studying a PDF, watching training material and sitting in a Zoom/Teams call are all work.
+Only *confirmed* idleness is ever deducted.
+
+### State flow
+
+```
+WORKING
+  ├─ no input for passiveThresholdSeconds (180s)   → PASSIVE_WORK      (counts as working)
+  ├─ input resumes                                 → WORKING
+  └─ no input for idleTimeoutSeconds (300s)        → evaluate:
+        meeting app in foreground                   → MEETING          (no popup, counts as working)
+        known reading app/site in foreground        → PASSIVE_WORK     (no popup, counts as working)
+        otherwise                                   → show popup       (POSSIBLE_IDLE)
+
+Popup "Activity Check" — "You have been inactive for a while. Are you still working?"
+  ├─ Continue Working  → WORKING, no IdleSession is created
+  ├─ Start Break       → BREAK + BreakSession
+  └─ no answer in popupCountdownSeconds (60s) → CONFIRMED_IDLE + IdleSession (reason no_response)
+
+CONFIRMED_IDLE
+  └─ any input → WORKING immediately, IdleSession closed at the input timestamp,
+                 no second popup, no user interaction required
+
+BREAK
+  └─ persists until "Resume Work". Input during a break does NOT end it.
+```
+
+Confirmed idle is timed from the moment the grace period ended (`lastInput + idleTimeout`),
+so the first five minutes of inactivity are never billed as idle.
+
+### Screen off / locked vs sleep / offline
+
+| Situation | Heartbeats | Result |
+| --- | --- | --- |
+| Monitor off, display asleep, screen locked, machine **awake** | still arriving, AFK says `afk` | Normal idle machine runs. The popup may be invisible, so **the countdown is enforced server-side** by the sweeper — an unanswered prompt still becomes `CONFIRMED_IDLE` + an `IdleSession`. The popup is best-effort UX; confirmation is server-authoritative. |
+| System sleep, hibernate, lid closed, agent killed, network loss | stop arriving | Device becomes `offline`. This is **not idle**: the machine halts, no session is opened, and any open idle/break session is closed with `endTime = Device.lastSeen` and `status = "closed_offline"`. |
+| Wake up | resume | Presence returns to `online`, activity returns to `WORKING`, the input baseline is reset, and **no popup is shown on wake**. |
+
+Offline gaps are **untracked** time: not working time, not idle time.
+
+### Working time
+
+```
+trackedSeconds  = active + AFK seconds observed by the watchers
+netWorkingSeconds = trackedSeconds - confirmedIdleSeconds - breakSeconds
+passiveSeconds  = AFK time that survived the deductions (reading / reviewing / calls)
+```
+
+`PASSIVE_WORK` and `MEETING` count as working. Idle and break session durations are clipped to
+the queried date range, and still-open sessions are clipped at "now".
+
+Existing response keys (`workingSeconds`, `activeSeconds`, `idleSeconds`) are unchanged;
+`workingSeconds` is tracked time and `idleSeconds` is raw AFK time, which is **not** the same as
+confirmed idle. The accurate numbers are the added fields:
+`trackedSeconds`, `confirmedIdleSeconds`, `breakSeconds`, `netWorkingSeconds`, `passiveSeconds`,
+`meetingSeconds`.
+
+### New collections
+
+| Collection | Purpose |
+| --- | --- |
+| `idlesessions` | Confirmed idle periods. `status: active \| ended \| closed_offline`, `reason: no_response \| popup_disabled \| manual \| locked \| sleep \| offline_gap`, `endReason: input_resumed \| break_started \| manual \| offline_gap \| admin`. Partial unique index enforces at most one active session per device. |
+| `breaksessions` | Intentional breaks, same interval shape. `reason: popup_break \| manual \| lunch \| meeting \| other`. |
+| `idleconfigs` | Per-organisation idle policy. `organizationId` is nullable; the `null` document is the global policy every device inherits. |
+| `activitystates` | Durable runtime state of the machine, one document per device (state, `stateSince`, `lastInputAt`, popup nonce/expiry, active session ids, sweep lease, `revision`). |
+
+All idle writes go through `repositories/` with atomic `findOneAndUpdate`, and every state
+transition is guarded by an optimistic `revision` check, so the machine is correct across
+restarts and across horizontally scaled API instances.
+
+### Configuration (admin → Idle Settings, or `GET`/`PUT /api/config/idle`)
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `passiveThresholdSeconds` | 180 | Inactivity before `PASSIVE_WORK` |
+| `idleTimeoutSeconds` | 300 | Inactivity before idleness is suspected (must exceed the passive threshold) |
+| `popupCountdownSeconds` | 60 | Popup countdown before idle is confirmed |
+| `popupEnabled` | `true` | When off, the idle timeout confirms idle directly (`reason: popup_disabled`) |
+| `offlineThresholdSeconds` | 300 | Presence window used to close sessions at the offline boundary; defaults to the same 5 minutes as `isOnline` |
+| `meetingApps` | zoom, ms-teams/teams, webex, skype, slack, discord, google meet, gotomeeting, bluejeans, whereby, facetime | Case-insensitive substring match against the **application name** |
+| `meetingTitles` | meet.google.com, teams.microsoft.com, zoom.us/j/, webex.com/meet, whereby.com, huddle, … | Match against the **window title or URL**, for browser-based calls |
+| `readingApps` | Preview, Acrobat, Skim, PDF Expert, Kindle, Books, Notion, Confluence, Obsidian, Word, Pages, Keynote, QuickTime, VLC, Figma, … | Application name |
+| `readingTitles` | docs.google.com, notion.so, atlassian.net/wiki, readthedocs.io, MDN, StackOverflow, github.com/pull, `.pdf`, udemy/coursera/linkedin learning, … | Window title or URL |
+
+### Scale
+
+- No per-user timers in the API process. A single bounded sweeper (`idleReaperService`) re-evaluates
+  devices in batches every `IDLE_SWEEP_INTERVAL_MS` (default 15s, 400 devices per sweep), claiming
+  each device with a per-document lease so multiple instances never double-process one machine.
+  Expiring popups are swept first with a shorter lease so confirmation is not delayed.
+- Org policy is cached with a 30s TTL (and the user→organisation mapping for 5 minutes), so agent
+  heartbeats do not read configuration from MongoDB on every tick.
+- Compound indexes on `{userId, startTime}`, `{deviceId, status, startTime}` and a partial unique
+  index on active sessions per device.
+
+### Where the two signal paths come from
+
+1. **Desktop agent** (`../enterprise-agent/`) posts local input recency and the foreground window
+   every ~10s and shows the popup. Low latency, and the only way to render a native dialog.
+2. **Sweeper fallback** derives the same signals from the `ActivityEvent` documents the ingest
+   pipeline already stores (latest `afkstatus` / `currentwindow` / `web.tab.current` per host), so
+   machines **without** the desktop agent are still tracked, just with up to one sweep of latency.
+
+`routes/ingest.js` is untouched: no hook was added, and its request/response contract, validation
+and writes are exactly as before. The tradeoff is the sweep interval of latency on the fallback
+path, which is not user-visible because the agent path drives the popup.
 
 ## Security
 
@@ -126,11 +271,31 @@ For Mac/Windows employee installers and one-shot config scripts, see
 | GET | `/api/admin/devices` | admin | List devices |
 | POST | `/api/admin/devices/:hostname/assign` | admin | Assign device to employee |
 | GET | `/api/reports?scope=&period=&userId=&format=` | auth | Reports (json/csv/xlsx/pdf) |
+| POST | `/api/idle/state` | agent | Heartbeat local signals, returns state + popup directive |
+| POST | `/api/idle/continue` | agent | "Continue Working" — never creates an idle session |
+| POST | `/api/idle/confirm` | agent | Popup timed out (the sweeper enforces this independently) |
+| POST | `/api/breaks/start` | agent or auth | Start a break |
+| POST | `/api/breaks/resume` | agent or auth | Resume work, ends the break |
+| GET | `/api/idle/current` | agent or auth | Current presence + activity state |
+| GET | `/api/idle/sessions` | auth | Idle sessions, filtered + paginated |
+| GET | `/api/breaks/sessions` | auth | Break sessions, filtered + paginated |
+| GET/PUT | `/api/config/idle` | admin | Idle policy (thresholds, countdown, popup, app lists) |
+
+Agent endpoints follow the **same trust model as `/api/events/ingest`**: the machine is identified
+by its ActivityWatch hostname, which an admin has already bound to an employee under **Devices**.
+Setting `AGENT_TOKEN` additionally requires an `X-Agent-Token` header on every agent call.
+Employees are always hard-scoped to their own sessions; `/api/config/idle` is admin-only.
 
 ## Scalability & future-ready
 
 - Denormalised `userId` on events with compound indexes keeps per-user queries O(indexed).
 - Models include nullable `departmentId` / `teamId` / `organizationId` for future teams,
-  departments, and multi-tenant organisations.
-- Stateless JWT + MongoDB allows horizontal scaling; Socket.io rooms scope the live feed
-  per employee and to admins.
+  departments, and multi-tenant organisations. `IdleConfig.organizationId` resolves per-org with a
+  global fallback, so real organisations can be introduced without touching the idle architecture.
+- Stateless JWT + MongoDB allows horizontal scaling; Socket.io rooms scope the live feed and the
+  `activity-state` events per employee and to admins.
+- The idle machine is a pure function (`services/idleStateMachine.js`) returning side-effect
+  *commands*; all effects are executed by `idleService`. New signals, states or effects are additive.
+- `IdleSession` / `BreakSession` carry `reason`, `endReason` and an open `metadata` object, so
+  screenshot monitoring, project/task attribution, payroll, timesheets and AI productivity scoring
+  can attach to sessions without a schema migration or a change to the state machine.

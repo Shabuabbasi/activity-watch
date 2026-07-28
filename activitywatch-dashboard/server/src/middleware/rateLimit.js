@@ -24,3 +24,12 @@ export const ingestLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+// Desktop idle agents heartbeat every few seconds and retry queued reports after an
+// outage, so the cap sits well above the steady-state rate per source IP.
+export const agentLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 2000,
+  standardHeaders: true,
+  legacyHeaders: false,
+});

@@ -81,11 +81,28 @@ export function ProductivityRing({ score }: { score: number }) {
   );
 }
 
-export function Badge({ tone = "neutral", children }: { tone?: "online" | "offline" | "neutral"; children: ReactNode }) {
-  const tones: Record<string, string> = {
+export type BadgeTone =
+  | "online"
+  | "offline"
+  | "neutral"
+  | "success"
+  | "info"
+  | "accent"
+  | "warning"
+  | "caution"
+  | "danger";
+
+export function Badge({ tone = "neutral", children }: { tone?: BadgeTone; children: ReactNode }) {
+  const tones: Record<BadgeTone, string> = {
     online: "bg-green-500/15 text-green-400 border-green-500/30",
     offline: "bg-gray-500/15 text-gray-400 border-gray-500/30",
     neutral: "bg-[var(--color-panel-2)] text-[var(--color-muted)] border-[var(--color-border)]",
+    success: "bg-green-500/15 text-green-600 border-green-500/30",
+    info: "bg-teal-500/15 text-teal-600 border-teal-500/30",
+    accent: "bg-indigo-500/15 text-indigo-600 border-indigo-500/30",
+    warning: "bg-amber-500/15 text-amber-600 border-amber-500/30",
+    caution: "bg-orange-500/15 text-orange-600 border-orange-500/30",
+    danger: "bg-red-500/15 text-red-600 border-red-500/30",
   };
   return (
     <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${tones[tone]}`}>
@@ -110,6 +127,15 @@ export function ErrorBanner({ message }: { message: string }) {
   if (!message) return null;
   return (
     <div className="mb-4 rounded-lg border border-red-500/40 bg-red-900/20 px-4 py-3 text-sm text-red-300">
+      {message}
+    </div>
+  );
+}
+
+export function SuccessBanner({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <div className="mb-4 rounded-lg border border-green-500/40 bg-green-500/10 px-4 py-3 text-sm text-green-700">
       {message}
     </div>
   );

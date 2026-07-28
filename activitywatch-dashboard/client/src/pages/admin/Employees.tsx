@@ -5,6 +5,7 @@ import { useApi } from "../../lib/useApi";
 import { timeAgo } from "../../lib/format";
 import type { AdminUserRow } from "../../lib/types";
 import { PageHeader, SectionCard, Spinner, ErrorBanner, Badge, EmptyState } from "../../components/ui";
+import { ActivityBadge } from "../../components/ActivityBadge";
 
 export function Employees() {
   const { data, loading, error, reload } = useApi<AdminUserRow[]>(() => api.get<AdminUserRow[]>("/api/admin/users"), []);
@@ -41,7 +42,12 @@ export function Employees() {
                   <tr className="text-left text-[var(--color-muted)]">
                     <th className="pb-2 pr-4 font-medium">Name</th>
                     <th className="pb-2 pr-4 font-medium">Role</th>
-                    <th className="pb-2 pr-4 font-medium">Status</th>
+                    <th className="pb-2 pr-4 font-medium" title="Is the device reporting heartbeats?">
+                      Presence
+                    </th>
+                    <th className="pb-2 pr-4 font-medium" title="What the employee is doing right now">
+                      Activity
+                    </th>
                     <th className="pb-2 pr-4 font-medium">Devices</th>
                     <th className="pb-2 pr-4 font-medium">Last login</th>
                     <th className="pb-2 font-medium"></th>
@@ -58,6 +64,13 @@ export function Employees() {
                       <td className="py-3 pr-4">
                         <Badge tone={u.online ? "online" : "offline"}>{u.online ? "online" : "offline"}</Badge>
                       </td>
+                      <td className="py-3 pr-4">
+                        {u.activity ? (
+                          <ActivityBadge state={u.activity.activityState} />
+                        ) : (
+                          <span className="text-[var(--color-muted)]">—</span>
+                        )}
+                      </td>
                       <td className="py-3 pr-4 text-[var(--color-muted)]">{u.deviceCount}</td>
                       <td className="py-3 pr-4 text-[var(--color-muted)]">{timeAgo(u.lastLoginAt)}</td>
                       <td className="py-3 text-right">
@@ -69,6 +82,10 @@ export function Employees() {
                   ))}
                 </tbody>
               </table>
+              <p className="mt-4 text-xs text-[var(--color-muted)]">
+                Presence is whether the employee's device is sending heartbeats. Activity is what they are
+                doing. The two are independent: an online device can be idle, and offline time is untracked.
+              </p>
             </div>
           )}
         </SectionCard>

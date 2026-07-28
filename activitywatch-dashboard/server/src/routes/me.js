@@ -19,6 +19,7 @@ const rangeSchema = z.object({
   period: z.enum(["day", "week", "month"]).optional(),
   from: z.string().optional(),
   to: z.string().optional(),
+  hostname: z.string().min(1).max(300).optional(),
 });
 
 // Every /me endpoint is hard-scoped to the authenticated user's own id, so one
@@ -27,7 +28,13 @@ meRouter.use(requireAuth);
 
 function scope(req) {
   const { from, to } = resolveRange(req.validatedQuery || {});
-  return { userId: req.auth.id, from, to, canViewFullUrls: req.auth.user.permissions?.canViewFullUrls };
+  return {
+    userId: req.auth.id,
+    hostname: req.validatedQuery?.hostname,
+    from,
+    to,
+    canViewFullUrls: req.auth.user.permissions?.canViewFullUrls,
+  };
 }
 
 meRouter.get("/dashboard", validate(rangeSchema, "query"), async (req, res, next) => {

@@ -129,6 +129,16 @@ NODE_ENV=production
 JWT_SECRET=paste-the-openssl-output-here
 JWT_ACCESS_TTL=12h
 
+# --- Desktop idle agent (optional shared secret) ---
+# Generate with: openssl rand -hex 32
+# Leave empty to match the trust model of /api/events/ingest (hostname-identified).
+AGENT_TOKEN=
+
+# --- Idle sweeper ---
+IDLE_REAPER_ENABLED=true
+IDLE_SWEEP_INTERVAL_MS=15000
+IDLE_SWEEP_BATCH_SIZE=400
+
 # --- Bootstrap admin (first run only) ---
 SEED_ADMIN_EMAIL=admin@YOUR_DOMAIN
 SEED_ADMIN_PASSWORD=choose-a-strong-password
@@ -143,7 +153,19 @@ SEED_ADMIN_NAME=Company Admin
 | `CLIENT_ORIGIN` | Must match the browser URL exactly (CORS + Socket.io) |
 | `NODE_ENV=production` | Enables production checks (rejects weak `JWT_SECRET`) |
 | `JWT_SECRET` | Signs login tokens — keep secret, never commit |
+| `AGENT_TOKEN` | Optional. When set, every desktop-agent call must send `X-Agent-Token`. Must match the value configured in the agent on each machine |
+| `IDLE_REAPER_ENABLED` | Enforces popup countdowns and closes sessions at offline boundaries. Keep `true` on at least one instance; safe on all of them |
+| `IDLE_SWEEP_INTERVAL_MS` | How often each device is re-evaluated. Lower = faster idle confirmation, more MongoDB writes |
+| `IDLE_SWEEP_BATCH_SIZE` | Devices re-evaluated per sweep. Size it so `batch × (60000 / interval)` covers your fleet each minute |
 | `SEED_ADMIN_*` | Used only by `npm run seed` to create the first admin |
+
+The idle sweeper is safe to run on every PM2 instance: each device is claimed with a
+per-document lease and every transition is an idempotent, atomic update. If you scale the API
+to N instances, leave `IDLE_REAPER_ENABLED=true` everywhere — the fleet is simply shared out.
+
+On boot the API creates the global idle policy document (`idleconfigs`, `organizationId: null`)
+if it does not exist, and MongoDB builds the new indexes for `idlesessions`, `breaksessions`
+and `activitystates`. No manual migration step is required.
 
 Generate a secret:
 
@@ -399,6 +421,61 @@ After events arrive, assign each hostname on the **Devices** page.
 
 ---
 
+## 8b. Install the desktop idle agent (Activity Check popup)
+
+The idle agent is separate from ActivityWatch. It reads the local `aw-server` **read-only** on
+`http://localhost:5600`, shows the native **Activity Check** popup, and posts decisions to
+`/api/idle/*`. It is Python with **no third-party dependencies**, so the system `python3` is enough.
+
+Idle detection works without it — the server confirms unanswered idleness after the countdown —
+but employees will not see a prompt and cannot start a break from the desktop.
+
+**Install on a macOS employee machine (as that employee's user, not root):**
+
+```bash
+cd /path/to/activity-watch/activity-watch/enterprise-agent
+./install-macos.sh --api-url https://YOUR_DOMAIN
+# with a shared secret (must match AGENT_TOKEN on the server):
+./install-macos.sh --api-url https://YOUR_DOMAIN --agent-token PASTE_THE_SAME_TOKEN
+```
+
+That installs a LaunchAgent so the agent starts at login. Verify:
+
+```bash
+launchctl list | grep sterlings
+tail -f ~/Library/Logs/sterlings-idle-agent.log
+```
+
+Run in the foreground instead, for testing:
+
+```bash
+cd /path/to/activity-watch/activity-watch/enterprise-agent
+python3 -m sterlings_idle_agent --api-url https://YOUR_DOMAIN --log-level DEBUG
+```
+
+Uninstall:
+
+```bash
+./uninstall-macos.sh
+```
+
+Order matters: the hostname must already be a **known, assigned device**. Start ActivityWatch
+first so the machine appears under **Devices**, assign it to an employee, then install the agent.
+Until then the agent logs a clear `unknown device hostname` warning and keeps retrying.
+
+Windows and Linux popup backends are implemented in the same agent; only macOS ships an
+installer today (see `enterprise-agent/README.md`).
+
+### Screen off vs sleep — what admins should expect
+
+| The employee's machine | Dashboard shows |
+| --- | --- |
+| Screen off / locked / display asleep, machine awake | Presence **online**, activity walks `PASSIVE_WORK → POSSIBLE_IDLE → CONFIRMED_IDLE`. The popup is invisible, so the server confirms idle when the countdown expires. |
+| Asleep / hibernating / lid closed / agent killed / offline | Presence **offline**, activity **offline (untracked)**. No idle session is created, and any open idle or break session is closed at the last heartbeat. |
+| Woken up | Presence **online**, activity back to **working**, no popup on wake. |
+
+---
+
 ## 9. Redeploy after new GitHub pushes
 
 Whenever you push updates:
@@ -453,6 +530,12 @@ Bind MongoDB to localhost only. Do not expose `27017` on the public firewall.
 | `JWT_SECRET must be set...` | Set a real secret; `NODE_ENV=production` rejects the default |
 | Socket / live feed dead | Nginx `/socket.io/` block missing or not upgraded — check config above |
 | Certbot fails | DNS A record not pointing to this server yet |
+| No Activity Check popup ever appears | Is the desktop agent running? `launchctl list \| grep sterlings` and `tail ~/Library/Logs/sterlings-idle-agent.log`. Also check **Idle Settings** — `popupEnabled` may be off. |
+| Agent logs `unknown device hostname` (404) | The machine has not been seen/assigned yet. Start ActivityWatch, wait for the device to appear under **Devices**, assign it to an employee. |
+| Agent logs `invalid agent token` (401) | `AGENT_TOKEN` in `server/.env` and the agent's configured token differ. |
+| Everyone shows as idle | Thresholds too aggressive, or the meeting/reading lists were emptied — review **Idle Settings**. `idleTimeoutSeconds` must exceed `passiveThresholdSeconds`. |
+| Idle sessions stay `active` forever | The sweeper is off. Check `IDLE_REAPER_ENABLED` and `pm2 logs aw-api` for `Idle sweep failed`. |
+| Offline time counted as idle | It should not be: check that the session has `status: closed_offline` with `endTime` equal to the device's `lastSeen`. |
 
 Quick health commands:
 
@@ -475,6 +558,9 @@ sudo journalctl -u nginx -n 50
 - [ ] Port 4000 **not** open in UFW
 - [ ] `.env` files never committed to GitHub
 - [ ] MongoDB Atlas IP allowlist includes the server (or `0.0.0.0/0` only if you accept the risk)
+- [ ] `AGENT_TOKEN` set (and distributed to the agents) if you do not want the idle endpoints to be
+      hostname-identified only, like `/api/events/ingest`
+- [ ] Idle thresholds reviewed with HR/management before rollout — employees see the popup
 
 ---
 

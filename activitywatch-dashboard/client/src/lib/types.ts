@@ -57,10 +57,153 @@ export interface Timeline {
   segments: Array<{ app?: string; title?: string; start: string; end: string; duration: number }>;
 }
 
-export interface EmployeeDashboard {
+// Presence (is the device reporting?) and activity (what is the person doing?) are two
+// independent axes: a device can be online and idle at the same time, and offline time
+// is untracked rather than idle.
+export type Presence = "online" | "offline";
+
+export type ActivityState =
+  | "working"
+  | "passive_work"
+  | "possible_idle"
+  | "meeting"
+  | "confirmed_idle"
+  | "break"
+  | "offline";
+
+export interface ActivityForeground {
+  app: string | null;
+  title: string | null;
+  url: string | null;
+}
+
+export interface ActivityPopup {
+  nonce: string;
+  title: string;
+  message: string;
+  continueLabel: string;
+  breakLabel: string;
+  shownAt: string;
+  expiresAt: string;
+  countdownSeconds: number;
+  remainingSeconds: number;
+}
+
+export interface ActivityPolicy {
+  passiveThresholdSeconds: number;
+  idleTimeoutSeconds: number;
+  popupCountdownSeconds: number;
+  popupEnabled: boolean;
+  heartbeatSeconds: number;
+}
+
+export interface ActivityView {
+  hostname: string;
+  deviceId: string;
+  userId: string | null;
+  presence: Presence;
+  online: boolean;
+  activityState: ActivityState;
+  previousState: string | null;
+  stateSince: string | null;
+  lastInputAt: string | null;
+  lastSignalAt: string | null;
+  inactiveSeconds: number | null;
+  foreground: ActivityForeground;
+  onBreak: boolean;
+  activeIdleSessionId: string | null;
+  activeBreakSessionId: string | null;
+  popup: ActivityPopup | null;
+  lastSeen: string | null;
+  policy: ActivityPolicy;
+}
+
+export type SessionStatus = "active" | "ended" | "closed_offline";
+
+export interface IdleSession {
+  _id: string;
+  userId: string | null;
+  deviceId: string;
+  hostname: string;
+  startTime: string;
+  endTime: string | null;
+  durationSeconds: number;
+  status: SessionStatus;
+  reason: "no_response" | "popup_disabled" | "manual" | "locked" | "sleep" | "offline_gap";
+  endReason: "input_resumed" | "break_started" | "manual" | "offline_gap" | "admin" | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BreakSession {
+  _id: string;
+  userId: string | null;
+  deviceId: string;
+  hostname: string;
+  startTime: string;
+  endTime: string | null;
+  durationSeconds: number;
+  status: SessionStatus;
+  reason: "popup_break" | "manual" | "lunch" | "meeting" | "other";
+  endReason: "resumed" | "manual" | "offline_gap" | "admin" | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionPage<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface BreakActionResult {
+  ok: true;
+  ignored: boolean;
+  state: ActivityView;
+}
+
+export interface IdleConfig {
+  organizationId: string | null;
+  passiveThresholdSeconds: number;
+  idleTimeoutSeconds: number;
+  popupCountdownSeconds: number;
+  popupEnabled: boolean;
+  offlineThresholdSeconds: number;
+  meetingApps: string[];
+  meetingTitles: string[];
+  readingApps: string[];
+  readingTitles: string[];
+  updatedAt: string | null;
+  updatedBy: string | null;
+  isDefault: boolean;
+}
+
+export interface IdleConfigResponse {
+  config: IdleConfig;
+  defaults: IdleConfig;
+}
+
+// Attendance figures shared by the employee dashboard and the admin employee view.
+// `workingSeconds` is tracked time and `idleSeconds` is raw AFK time; neither is the
+// same as confirmed idle.
+export interface AttendanceTotals {
+  trackedSeconds: number;
+  confirmedIdleSeconds: number;
+  breakSeconds: number;
+  netWorkingSeconds: number;
+  passiveSeconds: number;
+  meetingSeconds: number;
+}
+
+export interface EmployeeDashboard extends AttendanceTotals {
   workingSeconds: number;
   activeSeconds: number;
   idleSeconds: number;
+  idleSessionCount: number;
+  breakSessionCount: number;
+  activity: ActivityView | null;
+  activityByDevice: ActivityView[];
   topApps: AppUsage[];
   topWebsites: WebsiteUsage[];
   timeline: Timeline;
@@ -69,12 +212,14 @@ export interface EmployeeDashboard {
   totals: { events: number; totalDuration: number };
 }
 
-export interface AdminDashboard {
+export interface AdminDashboard extends AttendanceTotals {
   totalEmployees: number;
   employeesOnline: number;
   employeesOffline: number;
   totalWorkHours: number;
+  netWorkHours: number;
   activeUsers: number;
+  activityBreakdown: Record<string, number>;
   topApps: AppUsage[];
   topWebsites: WebsiteUsage[];
   companyProductivity: number;
@@ -92,6 +237,7 @@ export interface AdminUserRow {
   lastLoginAt?: string;
   deviceCount: number;
   online: boolean;
+  activity: ActivityView | null;
 }
 
 export interface DeviceRow {

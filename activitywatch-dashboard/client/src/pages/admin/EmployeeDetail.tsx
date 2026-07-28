@@ -1,13 +1,19 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/useApi";
-import { formatDuration } from "../../lib/format";
+import { useLiveActivityState } from "../../lib/socket";
+import { periodRange } from "../../lib/range";
+import { formatClock } from "../../lib/format";
 import type { EmployeeDashboard, Period, User, DeviceRow } from "../../lib/types";
-import { PageHeader, StatCard, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner, Badge } from "../../components/ui";
+import { PageHeader, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner, Badge } from "../../components/ui";
 import { RangePicker } from "../../components/RangePicker";
 import { DomainLink } from "../../components/DomainLink";
 import { LiveFeed } from "../../components/LiveFeed";
+import { ActivityBadge, PresenceBadge } from "../../components/ActivityBadge";
+import { ActivityStatus } from "../../components/ActivityStatus";
+import { AttendanceBreakdown, AttendanceStatCards } from "../../components/AttendanceCards";
+import { SessionsCard } from "../../components/SessionsCard";
 
 interface UserDetail extends User {
   devices: DeviceRow[];
@@ -16,12 +22,17 @@ interface UserDetail extends User {
 export function EmployeeDetail() {
   const { id } = useParams<{ id: string }>();
   const [period, setPeriod] = useState<Period>("week");
+  const range = useMemo(() => periodRange(period), [period]);
 
   const detail = useApi<UserDetail>(() => api.get<UserDetail>(`/api/admin/users/${id}`), [id]);
   const dashboard = useApi<EmployeeDashboard>(
-    () => api.get<EmployeeDashboard>(`/api/admin/users/${id}/dashboard`, { period }),
-    [id, period]
+    () => {
+      const hostname = detail.data?.devices?.[0]?.hostname;
+      return api.get<EmployeeDashboard>(`/api/admin/users/${id}/dashboard`, { period, hostname });
+    },
+    [id, period, detail.data?.devices?.[0]?.hostname]
   );
+  const activity = useLiveActivityState(dashboard.data?.activity || null);
 
   async function toggleFullUrls() {
     if (!detail.data) return;
@@ -51,6 +62,33 @@ export function EmployeeDetail() {
       </PageHeader>
 
       <ErrorBanner message={detail.error || dashboard.error} />
+
+      <div className="mb-5">
+        <SectionCard title="Presence & activity">
+          {dashboard.loading && !activity ? (
+            <Spinner />
+          ) : (
+            <ActivityStatus view={activity}>
+              {d && d.activityByDevice.length > 1 && (
+                <ul className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-3">
+                  {d.activityByDevice.map((view) => (
+                    <li key={view.deviceId} className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="tag">{view.hostname}</span>
+                      <PresenceBadge presence={view.presence} />
+                      <ActivityBadge state={view.activityState} />
+                      {view.stateSince && (
+                        <span className="text-xs text-[var(--color-muted)]">
+                          since {formatClock(view.stateSince)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </ActivityStatus>
+          )}
+        </SectionCard>
+      </div>
 
       <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
         <SectionCard title="Access & devices">
@@ -96,9 +134,10 @@ export function EmployeeDetail() {
           ) : (
             d && (
               <div className="grid grid-cols-2 gap-4">
-                <StatCard label="Working time" value={formatDuration(d.workingSeconds)} />
-                <StatCard label="Active time" value={formatDuration(d.activeSeconds)} accent />
-                <StatCard label="Idle time" value={formatDuration(d.idleSeconds)} />
+                <AttendanceStatCards data={d} />
+                <SectionCard title="How the time is counted">
+                  <AttendanceBreakdown data={d} />
+                </SectionCard>
                 <div className="card flex items-center justify-center">
                   <ProductivityRing score={d.productivityScore} />
                 </div>
@@ -107,6 +146,13 @@ export function EmployeeDetail() {
           )}
         </div>
       </div>
+
+      {d && (
+        <div className="mb-5 grid grid-cols-1 gap-5">
+          <SessionsCard kind="idle" userId={id} from={range.from} to={range.to} />
+          <SessionsCard kind="break" userId={id} from={range.from} to={range.to} />
+        </div>
+      )}
 
       {d && (
         <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
