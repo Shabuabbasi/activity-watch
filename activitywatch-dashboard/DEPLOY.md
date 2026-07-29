@@ -413,7 +413,7 @@ See `scripts/enterprise/README.md` for full details.
 Employee flow:
 
 1. Install the app (Mac: open DMG and run **Setup SterlingsWorks.command**; Windows: run setup.exe — enable start-on-login if offered).
-2. Mac Setup (or `postinstall-mac.sh`) configures `backend_url` **and** installs the bundled Activity Check popup agent. You can still bake `backend_url` into `aw-server` defaults before packaging.
+2. Both installers configure `backend_url` and install the bundled Activity Check popup agent. You can still bake `backend_url` into `aw-server` defaults before packaging.
 3. On macOS, grant **Accessibility** (and Screen Recording if prompted).
 4. Admin: open **Devices**, assign the hostname to an employee.
 
@@ -421,7 +421,7 @@ After events arrive, assign each hostname on the **Devices** page.
 
 ---
 
-## 8b. Activity Check popup agent (bundled in the Mac DMG)
+## 8b. Activity Check popup agent (bundled on Mac and Windows)
 
 On macOS, the idle/popup agent is **bundled inside** `ActivityWatch.app`:
 
@@ -463,7 +463,14 @@ Uninstall popup only:
 
 Order matters: Start ActivityWatch first so the machine appears under **Devices**, assign it to an employee, then the popup can resolve. Until assigned, the agent logs `unknown device hostname` and keeps retrying.
 
-Windows and Linux popup backends exist in the same agent code; only macOS ships the bundled installer in the DMG today (see `enterprise-agent/README.md`).
+On Windows, `sterlingsworks-agent-setup.exe` bundles
+`sterlings-idle-agent.exe`, writes `%APPDATA%\SterlingsWorks\idle-agent.json`,
+starts it immediately, and adds a Startup shortcut. Its log is
+`%APPDATA%\SterlingsWorks\idle-agent.log`. If the API uses `AGENT_TOKEN`, define
+the matching repository Actions secret before building the installer.
+
+The Linux popup backend exists in the same agent code but does not yet ship with
+an enterprise installer (see `enterprise-agent/README.md`).
 
 ### Screen off vs sleep — what admins should expect
 

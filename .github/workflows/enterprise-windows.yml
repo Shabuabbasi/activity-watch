@@ -39,6 +39,7 @@ jobs:
       SKIP_SERVER_RUST: "true"
       SKIP_WEBUI: "true"
       BACKEND_URL: ${{ github.event.inputs.backend_url }}
+      AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
       PIP_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
       PIP_BUILD_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
       # Keep pip uninstall temp on the workspace drive (avoids WinError 17).
@@ -120,14 +121,45 @@ jobs:
           fi
           ls -la dist/activitywatch | head -40
 
+      - name: Package Activity Check agent
+        run: |
+          mkdir -p "$TEMP"
+          # shellcheck disable=SC1091
+          source .venv/Scripts/activate
+          python -m pip install -U pyinstaller
+          rm -f dist/activitywatch/sterlings-idle-agent.exe
+          python -m PyInstaller \
+            --clean --noconfirm --onefile --windowed \
+            --name sterlings-idle-agent \
+            --paths enterprise-agent \
+            --distpath dist/activitywatch \
+            --workpath .tmp/sterlings-idle-agent \
+            --specpath .tmp \
+            enterprise-agent/windows_entry.py
+          test -f dist/activitywatch/sterlings-idle-agent.exe
+
       - name: Build Sterlings Works setup.exe
         shell: pwsh
         env:
           BACKEND_URL: ${{ github.event.inputs.backend_url }}
+          AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
         run: |
           $version = bash scripts/package/getversion.sh --strip-v
           if (-not $version) { $version = "0.14.0" }
           $env:AW_VERSION = $version
+          $apiUrl = $env:BACKEND_URL.TrimEnd("/") -replace "/api/events/ingest$", ""
+          $idleConfig = [ordered]@{
+            apiUrl = $apiUrl
+            awUrl = "http://localhost:5600"
+            logLevel = "INFO"
+          }
+          if ($env:AGENT_TOKEN) { $idleConfig["agentToken"] = $env:AGENT_TOKEN }
+          $idleConfigJson = $idleConfig | ConvertTo-Json
+          [IO.File]::WriteAllText(
+            (Join-Path $PWD "dist\idle-agent.json"),
+            $idleConfigJson,
+            (New-Object Text.UTF8Encoding $false)
+          )
           Write-Host "AW_VERSION=$env:AW_VERSION BACKEND_URL=$env:BACKEND_URL"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -143,4 +175,4 @@ jobs:
           # Only the employee installer — zip/stock setup are large and optional.
           path: dist/sterlingsworks-agent-setup.exe
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3

@@ -49,19 +49,26 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Additional icons:"; Flags: checkedonce
-Name: "StartMenuEntry"; Description: "Start agent when Windows starts"; GroupDescription: "Windows Startup"; Flags: checkedonce
+Name: "StartMenuEntry"; Description: "Start ActivityWatch and Activity Check when Windows starts"; GroupDescription: "Windows Startup"; Flags: checkedonce
 
 [Files]
 Source: "{#DistDir}\activitywatch\aw-qt.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#DistDir}\activitywatch\sterlings-idle-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#DistDir}\activitywatch\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#DistDir}\idle-agent.json"; DestDir: "{userappdata}\SterlingsWorks"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: StartMenuEntry
+Name: "{userstartup}\Sterlings Works Activity Check"; Filename: "{app}\sterlings-idle-agent.exe"; Tasks: StartMenuEntry
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\sterlings-idle-agent.exe"; Flags: nowait
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM sterlings-idle-agent.exe"; Flags: runhidden; RunOnceId: "StopIdleAgent"
 
 [Code]
 procedure WriteBackendConfig;

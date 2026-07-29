@@ -192,8 +192,9 @@ ActivityWatch hostname).
 
 ## Troubleshooting
 
-Logs go to stderr with timestamps. Under the LaunchAgent they land in
-`~/Library/Logs/sterlings-idle-agent.log`.
+Logs go to stderr with timestamps. Under the macOS LaunchAgent they land in
+`~/Library/Logs/sterlings-idle-agent.log`. The windowless Windows executable writes
+`%APPDATA%\SterlingsWorks\idle-agent.log`.
 
 | Symptom | Cause and fix |
 | --- | --- |
@@ -214,18 +215,18 @@ curl -s "http://localhost:5600/api/0/buckets/aw-watcher-afk_$(hostname)/events?l
 
 ## Windows and Linux notes
 
-The agent is structured so that adding a platform means adding one
-`DialogBackend` subclass in `popup.py`; `select_backend()` picks one by
-`sys.platform`. Only macOS has been verified on real hardware for this release.
+The agent selects its `DialogBackend` from `sys.platform`. macOS uses its native
+dialog path; the enterprise Windows installer bundles a windowless executable and
+starts it at login.
 
 - **Windows**: the dialog is a `System.Windows.Forms` form driven by PowerShell
   (`-EncodedCommand`, so no quoting hazards) with a live countdown label and the
   server-supplied button labels. Config lives in
   `%APPDATA%\SterlingsWorks\idle-agent.json`; the single-instance lock uses
-  `msvcrt.locking`. Install it as a login item with Task Scheduler ("At log on")
-  running `python -m sterlings_idle_agent`, or with a shortcut in
-  `shell:startup`. There is no HIDIdleTime equivalent wired up, so if aw-server is
-  down the agent reports no `lastInputAt` and the server decides.
+  `msvcrt.locking`. `sterlingsworks-agent-setup.exe` installs
+  `sterlings-idle-agent.exe`, creates its `shell:startup` shortcut, and launches it.
+  There is no HIDIdleTime equivalent wired up, so if aw-server is down the agent
+  reports no `lastInputAt` and the server decides.
 - **Linux**: `zenity --question` with `--timeout` is used when available, otherwise
   `kdialog --yesno` with the countdown enforced by the agent. Non-default choices
   are passed as `--extra-button` so a real button click stays distinguishable from

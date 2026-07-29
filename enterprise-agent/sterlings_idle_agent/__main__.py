@@ -16,6 +16,7 @@ from .config import (
     MIN_HEARTBEAT_SECONDS,
     load_config,
     normalize_log_level,
+    state_dir,
 )
 from .runner import EXIT_FAILURE, AgentRunner
 
@@ -77,7 +78,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def configure_logging(level: str) -> None:
     formatter = logging.Formatter(_LOG_FORMAT, datefmt=_LOG_DATE_FORMAT)
-    handler = logging.StreamHandler(stream=sys.stderr)
+    if sys.platform.startswith("win") and sys.stderr is None:
+        try:
+            log_dir = state_dir()
+            log_dir.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(
+                str(log_dir / "idle-agent.log"), encoding="utf-8"
+            )
+        except OSError:
+            handler = logging.NullHandler()
+    else:
+        handler = logging.StreamHandler(stream=sys.stderr)
     handler.setFormatter(formatter)
     root = logging.getLogger()
     for existing in list(root.handlers):

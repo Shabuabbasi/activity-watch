@@ -58,7 +58,12 @@ The installer:
 - Installs under `%LOCALAPPDATA%\SterlingsWorksAgent`
 - Creates Start Menu / optional desktop + startup shortcuts
 - Writes `%APPDATA%\activitywatch\aw-server\aw-server.toml` with your `backend_url`
-- Launches the tray agent (`aw-qt.exe`)
+- Writes `%APPDATA%\SterlingsWorks\idle-agent.json` with the dashboard API URL
+- Bundles and auto-starts `sterlings-idle-agent.exe` for the Activity Check popup
+- Launches the tray agent (`aw-qt.exe`) and Activity Check agent
+
+If the dashboard server sets `AGENT_TOKEN`, add a repository Actions secret named
+`AGENT_TOKEN` before building. The workflow writes it into the employee agent config.
 
 Silent install for IT:
 
@@ -75,6 +80,8 @@ cd C:\path\to\activity-watch
 .\scripts\enterprise\build-windows.ps1
 # or with custom URL:
 .\scripts\enterprise\build-windows.ps1 -BackendUrl "https://YOUR_DOMAIN/api/events/ingest"
+# and, when the server requires AGENT_TOKEN:
+.\scripts\enterprise\build-windows.ps1 -BackendUrl "https://YOUR_DOMAIN/api/events/ingest" -AgentToken "YOUR_TOKEN"
 ```
 
 Output: `dist\sterlingsworks-agent-setup.exe`
@@ -147,6 +154,9 @@ Employees: open DMG → drag to Applications → run `postinstall-mac.sh` if con
 | macOS | `~/Library/Application Support/activitywatch/aw-server/aw-server.toml` |
 | Windows | `%APPDATA%\activitywatch\aw-server\aw-server.toml` (written by setup.exe) |
 
+Windows Activity Check config and log are under `%APPDATA%\SterlingsWorks\`
+(`idle-agent.json` and `idle-agent.log`).
+
 Manual reconfigure:
 
 ```bash
@@ -162,11 +172,14 @@ Manual reconfigure:
 1. Install **ActivityWatch.dmg** (Mac) or **sterlingsworks-agent-setup.exe** (Windows).
 2. **Mac (one package):** open the DMG → double-click **Setup SterlingsWorks.command**  
    (copies the app, sets `backend_url`, and installs the Activity Check popup agent).
-3. Or Mac manual: drag app to Applications, then run  
+3. **Windows (one package):** run `sterlingsworks-agent-setup.exe`; it installs and
+   starts both ActivityWatch and the Activity Check popup agent.
+4. Or Mac manual: drag app to Applications, then run
    `/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh`
-4. macOS: allow **Accessibility** (and Screen Recording if asked).
-5. Admin dashboard → **Devices** → assign hostname to employee.
-6. Popup agent log: `tail -f ~/Library/Logs/sterlings-idle-agent.log`
+5. macOS: allow **Accessibility** (and Screen Recording if asked).
+6. Admin dashboard → **Devices** → assign hostname to employee.
+7. Popup logs: Mac `~/Library/Logs/sterlings-idle-agent.log`; Windows
+   `%APPDATA%\SterlingsWorks\idle-agent.log`.
 
 ## Files in this folder
 
