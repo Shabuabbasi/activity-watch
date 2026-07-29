@@ -107,6 +107,11 @@ export const DEFAULT_IDLE_CONFIG = {
   idleTimeoutSeconds: 300,
   popupCountdownSeconds: 60,
   popupEnabled: true,
+  // Ceiling on work credited to a single stretch of inactivity purely because a
+  // document or review context was in the foreground. Reading is real work, but with no
+  // input at all it is indistinguishable from a machine left open on a document, so the
+  // credit is bounded. Meetings are not capped: a call is positive evidence of presence.
+  passiveWorkMaxSeconds: 1800,
   // Aligned with the presence window so a device can never be "idle" and "offline"
   // at the same time.
   offlineThresholdSeconds: ONLINE_WINDOW_MS / 1000,

@@ -181,20 +181,37 @@ Offline gaps are **untracked** time: not working time, not idle time.
 
 ### Working time
 
+Input is self-evident, but inactivity is not: an AFK period means "no keyboard or mouse for a
+while", which is equally true of someone reading a spec, someone in a call, someone who went
+home, and a laptop that woke itself at 4am to check mail. So inactivity has to earn its credit
+(`services/workTimeService.js`):
+
 ```
-trackedSeconds  = active + AFK seconds observed by the watchers
-netWorkingSeconds = trackedSeconds - confirmedIdleSeconds - breakSeconds
-passiveSeconds  = AFK time that survived the deductions (reading / reviewing / calls)
+credited = active input
+         ∪ grace     inactivity continuing a stretch of input, up to idleTimeoutSeconds
+         ∪ meetings  inactivity with a meeting app or call URL in the foreground
+         ∪ reading   inactivity in a document/review context, up to passiveWorkMaxSeconds
+
+trackedSeconds    = credited ∪ confirmed idle ∪ breaks
+netWorkingSeconds = credited - confirmed idle - breaks   (= trackedSeconds - deductedSeconds)
+passiveSeconds    = grace + reading credit that was not deducted
+meetingSeconds    = meeting credit that was not deducted
 ```
 
-`PASSIVE_WORK` and `MEETING` count as working. Idle and break session durations are clipped to
-the queried date range, and still-open sessions are clipped at "now".
+Inactivity that nothing explains is left **out** of tracked time rather than credited and then
+hopefully deducted. In particular an AFK period with no input adjacent to it earns nothing: the
+AFK watcher measures the OS idle timer, which keeps counting while a machine sleeps, so on wake it
+writes one long AFK period covering the whole time nobody was there. Treating that as work is what
+turns an idle laptop into a full working day.
 
-Existing response keys (`workingSeconds`, `activeSeconds`, `idleSeconds`) are unchanged;
-`workingSeconds` is tracked time and `idleSeconds` is raw AFK time, which is **not** the same as
-confirmed idle. The accurate numbers are the added fields:
-`trackedSeconds`, `confirmedIdleSeconds`, `breakSeconds`, `netWorkingSeconds`, `passiveSeconds`,
-`meetingSeconds`.
+All of it is interval arithmetic (`utils/intervals.js`), not sums of durations, so no period can be
+counted twice and time that was never credited can never be deducted. Idle and break sessions are
+clipped to the queried range, and still-open sessions are clipped at "now".
+
+`workingSeconds`, `activeSeconds` and `idleSeconds` remain raw AFK-watcher figures — `activeSeconds`
+is ActivityWatch's own "time active" and `idleSeconds` is raw AFK time, which is **not** confirmed
+idle and **not** work. Attendance lives in `trackedSeconds`, `netWorkingSeconds`, `passiveSeconds`,
+`meetingSeconds`, `confirmedIdleSeconds` and `breakSeconds`.
 
 ### New collections
 
@@ -217,6 +234,7 @@ restarts and across horizontally scaled API instances.
 | `idleTimeoutSeconds` | 300 | Inactivity before idleness is suspected (must exceed the passive threshold) |
 | `popupCountdownSeconds` | 60 | Popup countdown before idle is confirmed |
 | `popupEnabled` | `true` | When off, the idle timeout confirms idle directly (`reason: popup_disabled`) |
+| `passiveWorkMaxSeconds` | 1800 | Ceiling on work credited to one stretch of inactivity purely because a reading/review context was in the foreground. Meetings are not capped — a call is positive evidence of presence |
 | `offlineThresholdSeconds` | 300 | Presence window used to close sessions at the offline boundary; defaults to the same 5 minutes as `isOnline` |
 | `meetingApps` | zoom, ms-teams/teams, webex, skype, slack, discord, google meet, gotomeeting, bluejeans, whereby, facetime | Case-insensitive substring match against the **application name** |
 | `meetingTitles` | meet.google.com, teams.microsoft.com, zoom.us/j/, webex.com/meet, whereby.com, huddle, … | Match against the **window title or URL**, for browser-based calls |

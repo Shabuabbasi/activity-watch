@@ -1,66 +1,78 @@
-import { buildMatch, getActiveIdleSeconds, getTopApps } from "./activityService.js";
-import { isMeeting } from "./meetingDetectionService.js";
+import { buildMatch } from "./activityService.js";
+import { getWorkCredit } from "./workTimeService.js";
 import { resolveConfig, resolveConfigForUser } from "./configService.js";
+import * as intervals from "../utils/intervals.js";
 import * as idleSessionRepository from "../repositories/idleSessionRepository.js";
 import * as breakSessionRepository from "../repositories/breakSessionRepository.js";
 
-// Working time = tracked time - confirmed idle - break time.
+// Working time = credited time - confirmed idle - breaks.
 //
-//   trackedSeconds        wall time the watchers observed (active + AFK)
-//   confirmedIdleSeconds  only CONFIRMED_IDLE sessions, clipped to the range
+//   credited              input, plus the inactivity that earned credit (see
+//                         workTimeService: grace after input, meetings, bounded reading)
+//   trackedSeconds        credited time together with the idle and break time inside it
+//   confirmedIdleSeconds  CONFIRMED_IDLE sessions, clipped to the range
 //   breakSeconds          intentional breaks, clipped to the range
-//   passiveSeconds        AFK time that was *kept* as work (reading, reviewing, calls)
+//   netWorkingSeconds     credited time with idle and breaks removed
 //
-// Offline gaps never appear in trackedSeconds because no events exist for them, so
-// they are neither added as work nor deducted as idle — they are simply untracked.
-export function computeWorkingTime({
-  trackedSeconds = 0,
-  activeSeconds = 0,
-  afkSeconds = 0,
-  confirmedIdleSeconds = 0,
-  breakSeconds = 0,
-  meetingSeconds = 0,
-}) {
-  const tracked = Math.max(0, trackedSeconds);
-  const deductible = Math.max(0, confirmedIdleSeconds) + Math.max(0, breakSeconds);
-  // Deductions can only ever consume tracked time.
-  const deducted = Math.min(deductible, tracked);
+// Offline gaps carry no events, so they are never credited and never deducted — they are
+// simply untracked. Inactivity that nothing explains is treated the same way: it is left
+// out of tracked time instead of being credited and then hopefully deducted later.
+//
+// The subtraction is done on intervals, which is what keeps the figures coherent: a
+// confirmed idle session that overlaps time which was never credited cannot push net
+// working time below the work that actually happened.
+export function computeAttendance({ credit, idle = [], breaks = [], from = null, to = null }) {
+  const inRange = (list) => intervals.clip(list, from, to);
+
+  const active = inRange(credit.active);
+  const afk = inRange(credit.afk);
+  const credited = inRange(credit.credited);
+  const confirmedIdle = inRange(idle);
+  const onBreak = inRange(breaks);
+
+  const deductions = intervals.union([...confirmedIdle, ...onBreak]);
+  // Idle and break periods are online time by construction (the machine was reporting
+  // when they opened, and they are closed at the last heartbeat when it stops), so they
+  // belong to tracked time even where they were not credited as work.
+  const tracked = intervals.union([...credited, ...deductions]);
 
   return {
-    trackedSeconds: Math.round(tracked),
-    activeSeconds: Math.round(Math.max(0, activeSeconds)),
-    afkSeconds: Math.round(Math.max(0, afkSeconds)),
-    confirmedIdleSeconds: Math.round(Math.max(0, confirmedIdleSeconds)),
-    breakSeconds: Math.round(Math.max(0, breakSeconds)),
-    // Inactivity that survived the deductions is passive work, not idleness.
-    passiveSeconds: Math.round(Math.max(0, afkSeconds - deducted)),
-    meetingSeconds: Math.round(Math.max(0, meetingSeconds)),
-    netWorkingSeconds: Math.round(Math.max(0, tracked - deducted)),
-    deductedSeconds: Math.round(deducted),
+    trackedSeconds: round(intervals.totalSeconds(tracked)),
+    activeSeconds: round(intervals.totalSeconds(active)),
+    afkSeconds: round(intervals.totalSeconds(afk)),
+    confirmedIdleSeconds: round(intervals.totalSeconds(confirmedIdle)),
+    breakSeconds: round(intervals.totalSeconds(onBreak)),
+    passiveSeconds: round(
+      intervals.totalSeconds(intervals.subtract(inRange(credit.passive), deductions))
+    ),
+    meetingSeconds: round(
+      intervals.totalSeconds(intervals.subtract(inRange(credit.meetings), deductions))
+    ),
+    netWorkingSeconds: round(intervals.totalSeconds(intervals.subtract(credited, deductions))),
+    deductedSeconds: round(intervals.totalSeconds(deductions)),
   };
 }
 
-function sumRows(rows) {
-  return rows.reduce((total, row) => total + (row.seconds || 0), 0);
+function round(seconds) {
+  return Math.round(Math.max(0, seconds));
 }
 
-function indexRowsByUser(rows) {
+// Open sessions are measured up to `now` so in-progress idle and break time shows up in
+// today's figures.
+function sessionIntervals(sessions, now) {
+  return sessions.map((session) => ({
+    start: new Date(session.startTime).getTime(),
+    end: new Date(session.endTime || now).getTime(),
+  }));
+}
+
+function groupByUser(sessions) {
   const byUser = new Map();
-  for (const row of rows) {
-    byUser.set(String(row._id || ""), { seconds: row.seconds || 0, sessions: row.sessions || 0 });
+  for (const session of sessions) {
+    const key = String(session.userId || "");
+    byUser.set(key, [...(byUser.get(key) || []), session]);
   }
   return byUser;
-}
-
-// Meeting time is derived from foreground application time so a call counts as work
-// even when nobody touches the keyboard for an hour.
-export async function getMeetingSeconds(match, config) {
-  const apps = await getTopApps(match, 500);
-  let seconds = 0;
-  for (const app of apps) {
-    if (isMeeting({ app: app.app }, config)) seconds += app.seconds;
-  }
-  return seconds;
 }
 
 // Attendance for one employee over a range.
@@ -68,93 +80,83 @@ export async function getAttendance({ userId, from, to, now = new Date() }) {
   const match = buildMatch({ userId, from, to });
   const config = await resolveConfigForUser(userId);
 
-  const [activeIdle, idleRows, breakRows, meetingSeconds] = await Promise.all([
-    getActiveIdleSeconds(match),
-    idleSessionRepository.sumClippedSeconds({ userIds: [userId], from, to, now }),
-    breakSessionRepository.sumClippedSeconds({ userIds: [userId], from, to, now }),
-    getMeetingSeconds(match, config),
+  const [credit, idleSessions, breakSessions] = await Promise.all([
+    getWorkCredit(match, config),
+    idleSessionRepository.findOverlapping({ userIds: [userId], from, to }),
+    breakSessionRepository.findOverlapping({ userIds: [userId], from, to }),
   ]);
 
-  const totals = computeWorkingTime({
-    trackedSeconds: activeIdle.workingSeconds,
-    activeSeconds: activeIdle.activeSeconds,
-    afkSeconds: activeIdle.idleSeconds,
-    confirmedIdleSeconds: sumRows(idleRows),
-    breakSeconds: sumRows(breakRows),
-    meetingSeconds,
+  const totals = computeAttendance({
+    credit,
+    idle: sessionIntervals(idleSessions, now),
+    breaks: sessionIntervals(breakSessions, now),
+    from,
+    to,
   });
 
   return {
     ...totals,
-    idleSessionCount: idleRows.reduce((total, row) => total + (row.sessions || 0), 0),
-    breakSessionCount: breakRows.reduce((total, row) => total + (row.sessions || 0), 0),
+    idleSessionCount: idleSessions.length,
+    breakSessionCount: breakSessions.length,
   };
 }
 
-// Attendance for many employees in a fixed number of queries, for admin views and
-// company reports.
+// Attendance for many employees in a fixed number of session queries, for admin views
+// and company reports.
 export async function getAttendanceForUsers({ userIds, from, to, now = new Date() }) {
   if (!userIds.length) return new Map();
 
   const config = await resolveConfig(null);
-  const [idleRows, breakRows] = await Promise.all([
-    idleSessionRepository.sumClippedSeconds({ userIds, from, to, now }),
-    breakSessionRepository.sumClippedSeconds({ userIds, from, to, now }),
+  const [idleSessions, breakSessions] = await Promise.all([
+    idleSessionRepository.findOverlapping({ userIds, from, to }),
+    breakSessionRepository.findOverlapping({ userIds, from, to }),
   ]);
 
-  const idleByUser = indexRowsByUser(idleRows);
-  const breakByUser = indexRowsByUser(breakRows);
+  const idleByUser = groupByUser(idleSessions);
+  const breakByUser = groupByUser(breakSessions);
 
   const entries = await Promise.all(
     userIds.map(async (userId) => {
       const key = String(userId);
-      const match = buildMatch({ userId, from, to });
-      const [activeIdle, meetingSeconds] = await Promise.all([
-        getActiveIdleSeconds(match),
-        getMeetingSeconds(match, config),
-      ]);
+      const credit = await getWorkCredit(buildMatch({ userId, from, to }), config);
+      const idle = idleByUser.get(key) || [];
+      const breaks = breakByUser.get(key) || [];
 
-      const totals = computeWorkingTime({
-        trackedSeconds: activeIdle.workingSeconds,
-        activeSeconds: activeIdle.activeSeconds,
-        afkSeconds: activeIdle.idleSeconds,
-        confirmedIdleSeconds: idleByUser.get(key)?.seconds || 0,
-        breakSeconds: breakByUser.get(key)?.seconds || 0,
-        meetingSeconds,
+      const totals = computeAttendance({
+        credit,
+        idle: sessionIntervals(idle, now),
+        breaks: sessionIntervals(breaks, now),
+        from,
+        to,
       });
 
-      return [
-        key,
-        {
-          ...totals,
-          idleSessionCount: idleByUser.get(key)?.sessions || 0,
-          breakSessionCount: breakByUser.get(key)?.sessions || 0,
-        },
-      ];
+      return [key, { ...totals, idleSessionCount: idle.length, breakSessionCount: breaks.length }];
     })
   );
 
   return new Map(entries);
 }
 
-// Company-wide attendance totals (no per-user breakdown needed).
-export async function getCompanyAttendance({ from, to, now = new Date() }) {
-  const match = buildMatch({ from, to });
-  const config = await resolveConfig(null);
+const SUMMABLE_FIELDS = [
+  "trackedSeconds",
+  "activeSeconds",
+  "afkSeconds",
+  "confirmedIdleSeconds",
+  "breakSeconds",
+  "passiveSeconds",
+  "meetingSeconds",
+  "netWorkingSeconds",
+  "deductedSeconds",
+  "idleSessionCount",
+  "breakSessionCount",
+];
 
-  const [activeIdle, idleRows, breakRows, meetingSeconds] = await Promise.all([
-    getActiveIdleSeconds(match),
-    idleSessionRepository.sumClippedSeconds({ from, to, now }),
-    breakSessionRepository.sumClippedSeconds({ from, to, now }),
-    getMeetingSeconds(match, config),
-  ]);
-
-  return computeWorkingTime({
-    trackedSeconds: activeIdle.workingSeconds,
-    activeSeconds: activeIdle.activeSeconds,
-    afkSeconds: activeIdle.idleSeconds,
-    confirmedIdleSeconds: sumRows(idleRows),
-    breakSeconds: sumRows(breakRows),
-    meetingSeconds,
-  });
+// Company totals are the sum of the employees', never a union of everyone's events:
+// two people working the same hour are two worked hours.
+export function sumAttendance(totals) {
+  const summed = Object.fromEntries(SUMMABLE_FIELDS.map((field) => [field, 0]));
+  for (const entry of totals) {
+    for (const field of SUMMABLE_FIELDS) summed[field] += entry?.[field] || 0;
+  }
+  return summed;
 }
