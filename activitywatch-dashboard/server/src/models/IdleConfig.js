@@ -33,6 +33,14 @@ const idleConfigSchema = new mongoose.Schema(
     },
     popupEnabled: { type: Boolean, default: DEFAULT_IDLE_CONFIG.popupEnabled },
 
+    // How much of one uninterrupted inactivity stretch a reading/review context can earn.
+    passiveWorkMaxSeconds: {
+      type: Number,
+      default: DEFAULT_IDLE_CONFIG.passiveWorkMaxSeconds,
+      min: 0,
+      max: 28800,
+    },
+
     // Presence window used to close open sessions at the offline boundary. Defaults to
     // the same 5 minutes as isOnline() so idle and offline can never overlap.
     offlineThresholdSeconds: {

@@ -82,37 +82,21 @@ export function createSessionStore(Model) {
     return { items, total, page: Math.max(1, page), pageSize: limit };
   }
 
-  // Per-user sums clipped to [from, to]. Still-open sessions are clipped at `now`
-  // so in-progress idle/break time shows up in today's numbers.
-  async function sumClippedSeconds({ userIds, deviceIds, from, to, now = new Date() }) {
-    const match = {
-      startTime: { $lt: new Date(to) },
-      $or: [{ endTime: null }, { endTime: { $gt: new Date(from) } }],
-    };
-    if (userIds) match.userId = { $in: toObjectIds(userIds) };
-    if (deviceIds) match.deviceId = { $in: toObjectIds(deviceIds) };
+  // Every session touching [from, to]. Callers turn these into intervals and subtract
+  // them from credited work, which a bare per-user total cannot express: idle and break
+  // time may only ever remove time that was credited in the first place.
+  async function findOverlapping({ userIds, deviceIds, from, to }) {
+    const filter = {};
+    if (to) filter.startTime = { $lt: new Date(to) };
+    if (from) filter.$or = [{ endTime: null }, { endTime: { $gt: new Date(from) } }];
+    if (userIds) filter.userId = { $in: toObjectIds(userIds) };
+    if (deviceIds) filter.deviceId = { $in: toObjectIds(deviceIds) };
 
-    return Model.aggregate([
-      { $match: match },
-      {
-        $group: {
-          _id: "$userId",
-          seconds: {
-            $sum: {
-              $let: {
-                vars: {
-                  start: { $max: ["$startTime", new Date(from)] },
-                  end: { $min: [{ $ifNull: ["$endTime", now] }, new Date(to)] },
-                },
-                in: { $max: [0, { $divide: [{ $subtract: ["$$end", "$$start"] }, 1000] }] },
-              },
-            },
-          },
-          sessions: { $sum: 1 },
-        },
-      },
-    ]);
+    return Model.find(filter)
+      .select("userId deviceId startTime endTime status")
+      .sort({ startTime: 1 })
+      .lean();
   }
 
-  return { openSession, closeSession, listSessions, sumClippedSeconds };
+  return { openSession, closeSession, listSessions, findOverlapping };
 }

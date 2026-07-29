@@ -2,7 +2,6 @@ import { Device } from "../models/Device.js";
 import { User } from "../models/User.js";
 import {
   buildMatch,
-  getActiveIdleSeconds,
   getTopApps,
   getTopWebsites,
   getTimeline,
@@ -12,7 +11,7 @@ import {
 } from "./activityService.js";
 import { domainFromUrl } from "../utils/domain.js";
 import { ONLINE_WINDOW_MS } from "../utils/presence.js";
-import { getAttendance, getCompanyAttendance } from "./attendanceService.js";
+import { getAttendance, getAttendanceForUsers, sumAttendance } from "./attendanceService.js";
 import { resolveConfig } from "./configService.js";
 import { buildActivityView } from "./activityViewService.js";
 import * as activityStateRepository from "../repositories/activityStateRepository.js";
@@ -55,9 +54,8 @@ async function buildActivityForUser(userId) {
 export async function buildEmployeeDashboard({ userId, from, to, hostname, canViewFullUrls }) {
   const match = buildMatch({ userId, hostname, from, to });
 
-  const [activeIdle, topApps, topWebsites, timeline, productivity, totals, attendance, activity] =
+  const [topApps, topWebsites, timeline, productivity, totals, attendance, activity] =
     await Promise.all([
-      getActiveIdleSeconds(match),
       getTopApps(match, 8),
       getTopWebsites(match, 8),
       getTimeline(match),
@@ -72,11 +70,12 @@ export async function buildEmployeeDashboard({ userId, from, to, hostname, canVi
     : topWebsites.map(({ ...w }) => w); // domains only; getTopWebsites never returns full URLs
 
   return {
-    // Legacy keys: tracked time and the raw active/AFK split from the AFK watcher.
-    workingSeconds: activeIdle.workingSeconds,
-    activeSeconds: activeIdle.activeSeconds,
-    idleSeconds: activeIdle.idleSeconds,
-    // Enterprise attendance: only confirmed idle and breaks are deducted.
+    // Legacy keys: the raw active/AFK split from the AFK watcher, which is what
+    // ActivityWatch itself reports. Raw AFK time is not work — see attendanceService.
+    workingSeconds: attendance.activeSeconds + attendance.afkSeconds,
+    activeSeconds: attendance.activeSeconds,
+    idleSeconds: attendance.afkSeconds,
+    // Enterprise attendance: credited work, minus confirmed idle and breaks.
     trackedSeconds: attendance.trackedSeconds,
     confirmedIdleSeconds: attendance.confirmedIdleSeconds,
     breakSeconds: attendance.breakSeconds,
@@ -100,27 +99,25 @@ export async function buildEmployeeDashboard({ userId, from, to, hostname, canVi
 export async function buildAdminDashboard({ from, to }) {
   const match = buildMatch({ from, to });
 
-  const [
-    employees,
-    devices,
-    activeIdle,
-    topApps,
-    topWebsites,
-    productivity,
-    liveEvents,
-    attendance,
-    config,
-  ] = await Promise.all([
-    User.find({ role: "employee" }).lean(),
-    Device.find().lean(),
-    getActiveIdleSeconds(match),
-    getTopApps(match, 10),
-    getTopWebsites(match, 10),
-    getProductivity(match),
-    getRecentEvents(match, 25),
-    getCompanyAttendance({ from, to }),
-    resolveConfig(null),
-  ]);
+  const [employees, devices, topApps, topWebsites, productivity, liveEvents, config] =
+    await Promise.all([
+      User.find({ role: "employee" }).lean(),
+      Device.find().lean(),
+      getTopApps(match, 10),
+      getTopWebsites(match, 10),
+      getProductivity(match),
+      getRecentEvents(match, 25),
+      resolveConfig(null),
+    ]);
+
+  // Company figures are the sum of the employees' own attendance, so two people working
+  // the same hour count as two hours.
+  const attendanceByUser = await getAttendanceForUsers({
+    userIds: employees.map((employee) => employee._id),
+    from,
+    to,
+  });
+  const attendance = sumAttendance([...attendanceByUser.values()]);
 
   // A user is "online" if any of their assigned devices reported in recently.
   const onlineUserIds = new Set(
@@ -148,7 +145,7 @@ export async function buildAdminDashboard({ from, to }) {
     totalEmployees: employees.length,
     employeesOnline: online,
     employeesOffline: employees.length - online,
-    totalWorkHours: Math.round((activeIdle.workingSeconds / 3600) * 10) / 10,
+    totalWorkHours: Math.round((attendance.trackedSeconds / 3600) * 10) / 10,
     netWorkHours: Math.round((attendance.netWorkingSeconds / 3600) * 10) / 10,
     trackedSeconds: attendance.trackedSeconds,
     confirmedIdleSeconds: attendance.confirmedIdleSeconds,

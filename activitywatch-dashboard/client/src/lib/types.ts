@@ -169,6 +169,7 @@ export interface IdleConfig {
   idleTimeoutSeconds: number;
   popupCountdownSeconds: number;
   popupEnabled: boolean;
+  passiveWorkMaxSeconds: number;
   offlineThresholdSeconds: number;
   meetingApps: string[];
   meetingTitles: string[];
@@ -185,8 +186,9 @@ export interface IdleConfigResponse {
 }
 
 // Attendance figures shared by the employee dashboard and the admin employee view.
-// `workingSeconds` is tracked time and `idleSeconds` is raw AFK time; neither is the
-// same as confirmed idle.
+// `trackedSeconds` is credited work plus the idle and break time inside it, so
+// `netWorkingSeconds` is always `trackedSeconds` minus the deductions. `workingSeconds`
+// and `idleSeconds` are the raw AFK-watcher figures and are not attendance.
 export interface AttendanceTotals {
   trackedSeconds: number;
   confirmedIdleSeconds: number;

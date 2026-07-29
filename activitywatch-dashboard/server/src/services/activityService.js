@@ -1,6 +1,7 @@
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { Category } from "../models/Category.js";
 import { domainFromUrl } from "../utils/domain.js";
+import * as intervals from "../utils/intervals.js";
 import {
   buildCategoryLookup,
   categoryForApp,
@@ -78,12 +79,59 @@ function toId(value) {
   return typeof value === "string" ? new (ActivityEvent.base.Types.ObjectId)(value) : value;
 }
 
-export async function getActiveIdleSeconds(match) {
+function eventInterval(row) {
+  const start = new Date(row.eventTimestamp).getTime();
+  const end = row.endTimestamp
+    ? new Date(row.endTimestamp).getTime()
+    : start + Number(row.duration || 0) * 1000;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { start, end };
+}
+
+// The AFK watcher's periods, as intervals and at their full extent.
+//
+// They are deliberately *not* clipped to the reporting range here: whether an
+// inactivity period continues a stretch of real input or appeared out of nowhere (a
+// machine that woke up on its own writes an AFK period covering the whole time it
+// slept) can only be decided from the untruncated boundaries. Clipping happens where
+// the intervals are measured.
+export async function getAfkIntervals(match) {
   const rows = await ActivityEvent.find(
     {
       ...matchWithRangeOverlap(match),
       eventType: "afkstatus",
       "data.status": { $in: ["afk", "not-afk"] },
+    },
+    {
+      eventTimestamp: 1,
+      endTimestamp: 1,
+      duration: 1,
+      "data.status": 1,
+    }
+  )
+    .sort({ eventTimestamp: 1 })
+    .lean();
+
+  const active = [];
+  const afk = [];
+  for (const row of rows) {
+    const interval = eventInterval(row);
+    if (!interval) continue;
+    if (row.data?.status === "afk") afk.push(interval);
+    else if (row.data?.status === "not-afk") active.push(interval);
+  }
+
+  return { active: intervals.union(active), afk: intervals.union(afk) };
+}
+
+// Foreground windows and browser tabs as intervals. Inactivity on its own says nothing
+// about whether a person is there; what was in front of them during it does, so these
+// are what evidence-based credit (a call, a document) is intersected with.
+export async function getForegroundIntervals(match) {
+  const rows = await ActivityEvent.find(
+    {
+      ...matchWithRangeOverlap(match),
+      eventType: { $in: ["currentwindow", "web.tab.current"] },
     },
     {
       eventTimestamp: 1,
@@ -95,49 +143,18 @@ export async function getActiveIdleSeconds(match) {
     .sort({ eventTimestamp: 1 })
     .lean();
 
-  const { from, to } = rangeBounds(match);
-  const byStatus = new Map();
-
+  const windows = [];
   for (const row of rows) {
-    const status = row?.data?.status;
-    if (status !== "afk" && status !== "not-afk") continue;
-    const startMs = new Date(row.eventTimestamp).getTime();
-    const endMsRaw = row.endTimestamp
-      ? new Date(row.endTimestamp).getTime()
-      : startMs + Number(row.duration || 0) * 1000;
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMsRaw)) continue;
-
-    const clippedStart = from ? Math.max(startMs, from.getTime()) : startMs;
-    const clippedEnd = to ? Math.min(endMsRaw, to.getTime()) : endMsRaw;
-    if (clippedEnd <= clippedStart) continue;
-
-    const intervals = byStatus.get(status) || [];
-    intervals.push([clippedStart, clippedEnd]);
-    byStatus.set(status, intervals);
+    const interval = eventInterval(row);
+    if (!interval) continue;
+    windows.push({
+      ...interval,
+      app: row.data?.app || null,
+      title: row.data?.title || null,
+      url: row.data?.url || null,
+    });
   }
-
-  function unionSeconds(intervals) {
-    if (!intervals || !intervals.length) return 0;
-    intervals.sort((a, b) => a[0] - b[0]);
-    let totalMs = 0;
-    let [curStart, curEnd] = intervals[0];
-    for (let i = 1; i < intervals.length; i += 1) {
-      const [start, end] = intervals[i];
-      if (start <= curEnd) {
-        curEnd = Math.max(curEnd, end);
-      } else {
-        totalMs += curEnd - curStart;
-        curStart = start;
-        curEnd = end;
-      }
-    }
-    totalMs += curEnd - curStart;
-    return totalMs / 1000;
-  }
-
-  const active = unionSeconds(byStatus.get("not-afk"));
-  const idle = unionSeconds(byStatus.get("afk"));
-  return { activeSeconds: active, idleSeconds: idle, workingSeconds: active + idle };
+  return windows;
 }
 
 export async function getTopApps(match, limit = 10) {
