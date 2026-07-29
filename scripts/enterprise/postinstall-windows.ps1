@@ -3,12 +3,14 @@
 # Usage (PowerShell):
 #   .\postinstall-windows.ps1
 #   .\postinstall-windows.ps1 -BackendUrl "https://your-domain.com/api/events/ingest"
+#   .\postinstall-windows.ps1 -BackendUrl "https://your-domain.com/api/events/ingest" -AgentToken "..."
 #   $env:BACKEND_URL = "https://your-domain.com/api/events/ingest"; .\postinstall-windows.ps1
 #
 # After running: restart ActivityWatch (aw-qt) or reboot.
 
 param(
-    [string]$BackendUrl = ""
+    [string]$BackendUrl = "",
+    [string]$AgentToken = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,6 +23,9 @@ if (-not $BackendUrl) {
     } else {
         $BackendUrl = $DefaultBackendUrl
     }
+}
+if (-not $AgentToken -and $env:AGENT_TOKEN) {
+    $AgentToken = $env:AGENT_TOKEN
 }
 
 $BackendUrl = $BackendUrl.TrimEnd("/")
@@ -55,12 +60,50 @@ backend_url = "$BackendUrl"
 
 Set-Content -Path $configFile -Value $toml -Encoding UTF8
 
+$apiUrl = $BackendUrl -replace "/api/events/ingest$", ""
+$idleConfigDir = Join-Path $env:APPDATA "SterlingsWorks"
+$idleConfigFile = Join-Path $idleConfigDir "idle-agent.json"
+$idleConfig = [ordered]@{
+    apiUrl = $apiUrl
+    awUrl = "http://localhost:5600"
+    logLevel = "INFO"
+}
+if ($AgentToken) {
+    $idleConfig["agentToken"] = $AgentToken
+}
+New-Item -ItemType Directory -Force -Path $idleConfigDir | Out-Null
+$idleConfigJson = $idleConfig | ConvertTo-Json
+[IO.File]::WriteAllText(
+    $idleConfigFile,
+    $idleConfigJson,
+    (New-Object Text.UTF8Encoding $false)
+)
+
+$idleAgent = Join-Path $env:LOCALAPPDATA "SterlingsWorksAgent\sterlings-idle-agent.exe"
+if (Test-Path $idleAgent) {
+    $startupDir = [Environment]::GetFolderPath("Startup")
+    $shortcutPath = Join-Path $startupDir "Sterlings Works Activity Check.lnk"
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $idleAgent
+    $shortcut.WorkingDirectory = Split-Path $idleAgent
+    $shortcut.Save()
+
+    if (-not (Get-Process "sterlings-idle-agent" -ErrorAction SilentlyContinue)) {
+        Start-Process -FilePath $idleAgent
+    }
+} else {
+    Write-Warning "Activity Check executable not found at $idleAgent. Install the latest Windows setup.exe first."
+}
+
 Write-Host "Wrote: $configFile"
 Write-Host "backend_url = $BackendUrl"
+Write-Host "Wrote: $idleConfigFile"
+Write-Host "Activity Check API = $apiUrl"
 Write-Host ""
 Write-Host "Next steps:"
 Write-Host "  1. Quit ActivityWatch if it is running."
 Write-Host "  2. Start ActivityWatch (aw-qt.exe) from the Start Menu."
-Write-Host "  3. Optionally enable 'Start when Windows starts' during install."
+Write-Host "  3. Activity Check starts automatically when Windows starts."
 Write-Host "  4. Confirm the device appears under Admin → Devices on the dashboard."
 Write-Host "  5. Assign the hostname to an employee."

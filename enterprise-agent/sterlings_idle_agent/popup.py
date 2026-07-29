@@ -425,12 +425,17 @@ def _run_process(
     cancel: threading.Event,
 ) -> Tuple[Optional[int], str, str, bool]:
     """Run a dialog helper, killing it on cancellation or after the hard deadline."""
+    popen_options = {}
+    if sys.platform.startswith("win"):
+        # The helper renders its own WinForms UI; do not flash a console window behind it.
+        popen_options["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         process = subprocess.Popen(
             list(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            **popen_options,
         )
     except OSError as exc:
         raise DialogUnavailable("cannot launch {}: {}".format(argv[0], exc)) from None
@@ -752,7 +757,7 @@ foreach ($text in @($spec.buttons)) {
   $button.Text = [string]$text
   $right = $right - 136
   $button.SetBounds($right, 136, 128, 30)
-  $button.Add_Click({ $script:choice = $this.Text; $form.Close() })
+  $button.Add_Click({ param($sender, $eventArgs) $script:choice = $sender.Text; $form.Close() })
   $form.Controls.Add($button)
   if ([string]$text -eq [string]$spec.defaultButton) { $form.AcceptButton = $button }
 }

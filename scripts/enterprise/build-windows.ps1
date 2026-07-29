@@ -17,6 +17,7 @@
 
 param(
     [string]$BackendUrl = "http://208.110.71.151/api/events/ingest",
+    [string]$AgentToken = "",
     [switch]$SkipSetup
 )
 
@@ -52,6 +53,7 @@ Write-Host "==> Using bash: $bash"
 Write-Host "==> BackendUrl: $BackendUrl"
 
 $env:BACKEND_URL = $BackendUrl
+$env:AGENT_TOKEN = $AgentToken
 $env:SKIP_SERVER_RUST = if ($env:SKIP_SERVER_RUST) { $env:SKIP_SERVER_RUST } else { "true" }
 
 $buildScript = @'
@@ -101,6 +103,18 @@ if [ ! -e dist/activitywatch/aw-server ]; then
   (cd aw-server && pyinstaller aw-server.spec --clean --noconfirm)
   cp -R aw-server/dist/aw-server dist/activitywatch/aw-server
 fi
+echo "==> Packaging Windows Activity Check agent"
+python -m pip install -U pyinstaller
+rm -f dist/activitywatch/sterlings-idle-agent.exe
+python -m PyInstaller \
+  --clean --noconfirm --onefile --windowed \
+  --name sterlings-idle-agent \
+  --paths enterprise-agent \
+  --distpath dist/activitywatch \
+  --workpath .tmp/sterlings-idle-agent \
+  --specpath .tmp \
+  enterprise-agent/windows_entry.py
+test -f dist/activitywatch/sterlings-idle-agent.exe
 echo
 echo "========================================"
 echo "Windows package folder ready: dist/activitywatch"
@@ -123,6 +137,20 @@ if (-not $SkipSetup) {
         if (-not $version) { $version = "0.14.0" }
         $env:AW_VERSION = $version
         $env:BACKEND_URL = $BackendUrl
+        $env:AGENT_TOKEN = $AgentToken
+        $apiUrl = $BackendUrl.TrimEnd("/") -replace "/api/events/ingest$", ""
+        $idleConfig = [ordered]@{
+            apiUrl = $apiUrl
+            awUrl = "http://localhost:5600"
+            logLevel = "INFO"
+        }
+        if ($AgentToken) { $idleConfig["agentToken"] = $AgentToken }
+        $idleConfigJson = $idleConfig | ConvertTo-Json
+        [IO.File]::WriteAllText(
+            (Join-Path $Root "dist\idle-agent.json"),
+            $idleConfigJson,
+            (New-Object Text.UTF8Encoding $false)
+        )
         Write-Host "==> Building sterlingsworks-agent-setup.exe (BACKEND_URL=$BackendUrl)"
         & $iscc "scripts\enterprise\sterlingsworks-setup.iss"
         if ($LASTEXITCODE -ne 0) {

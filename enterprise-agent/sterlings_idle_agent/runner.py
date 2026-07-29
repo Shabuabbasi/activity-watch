@@ -97,6 +97,15 @@ class SingleInstanceLock:
             raise AlreadyRunning("cannot open lock file {}: {}".format(self._path, exc)) from None
 
         try:
+            if sys.platform.startswith("win"):
+                # msvcrt.locking locks bytes from the current file position. Ensure byte
+                # zero exists before locking; a newly created zero-length file cannot be
+                # locked reliably on Windows.
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write("\0")
+                    handle.flush()
+                handle.seek(0)
             self._lock(handle)
         except OSError:
             handle.close()
