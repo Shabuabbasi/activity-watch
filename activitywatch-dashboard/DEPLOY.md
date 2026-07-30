@@ -349,7 +349,7 @@ pm2 restart aw-api
 2. Log in with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`
 3. Change the password immediately under **Settings**
 4. Create employees under **Users**
-5. Assign machines under **Devices** once ActivityWatch starts forwarding
+5. Create employees under **Users** — each signs in on their Mac via the desktop agent (auto-binds the device)
 
 ---
 
@@ -415,9 +415,10 @@ Employee flow:
 1. Install the app (Mac: open DMG and run **Setup SterlingsWorks.command**; Windows: run setup.exe — enable start-on-login if offered).
 2. Both installers configure `backend_url` and install the bundled Activity Check popup agent. You can still bake `backend_url` into `aw-server` defaults before packaging.
 3. On macOS, grant **Accessibility** (and Screen Recording if prompted).
-4. Admin: open **Devices**, assign the hostname to an employee.
+4. Sign in when the desktop agent shows the login form — that auto-binds the Mac to the employee.
+5. Confirm the device under **Admin → Devices** (employee name + last seen).
 
-After events arrive, assign each hostname on the **Devices** page.
+No admin “assign device” step is required for new installs.
 
 ---
 
@@ -461,7 +462,9 @@ Uninstall popup only:
 /Applications/ActivityWatch.app/Contents/Resources/enterprise-agent/uninstall-macos.sh
 ```
 
-Order matters: Start ActivityWatch first so the machine appears under **Devices**, assign it to an employee, then the popup can resolve. Until assigned, the agent logs `unknown device hostname` and keeps retrying.
+Order matters: start ActivityWatch, then the desktop agent. On first launch the agent asks the
+employee to sign in; that login auto-binds the device. Until signed in, events may arrive as
+unclaimed hostname traffic and idle endpoints may return 404.
 
 On Windows, `sterlingsworks-agent-setup.exe` bundles
 `sterlings-idle-agent.exe`, writes `%APPDATA%\SterlingsWorks\idle-agent.json`,
@@ -537,8 +540,8 @@ Bind MongoDB to localhost only. Do not expose `27017` on the public firewall.
 | Socket / live feed dead | Nginx `/socket.io/` block missing or not upgraded — check config above |
 | Certbot fails | DNS A record not pointing to this server yet |
 | No Activity Check popup ever appears | Is the desktop agent running? `launchctl list \| grep sterlings` and `tail ~/Library/Logs/sterlings-idle-agent.log`. Also check **Idle Settings** — `popupEnabled` may be off. |
-| Agent logs `unknown device hostname` (404) | The machine has not been seen/assigned yet. Start ActivityWatch, wait for the device to appear under **Devices**, assign it to an employee. |
-| Agent logs `invalid agent token` (401) | `AGENT_TOKEN` in `server/.env` and the agent's configured token differ. |
+| Agent logs `unknown device hostname` (404) | Employee has not signed in on the desktop agent yet (or tokens expired). Sign in again so the device is auto-bound. |
+| Agent logs `invalid agent token` (401) | Access/refresh token invalid, or legacy `AGENT_TOKEN` in `server/.env` does not match the agent config. |
 | Everyone shows as idle | Thresholds too aggressive, or the meeting/reading lists were emptied — review **Idle Settings**. `idleTimeoutSeconds` must exceed `passiveThresholdSeconds`. |
 | Idle sessions stay `active` forever | The sweeper is off. Check `IDLE_REAPER_ENABLED` and `pm2 logs aw-api` for `Idle sweep failed`. |
 | Offline time counted as idle | It should not be: check that the session has `status: closed_offline` with `endTime` equal to the device's `lastSeen`. |

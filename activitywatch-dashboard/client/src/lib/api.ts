@@ -10,6 +10,10 @@ export function setToken(token: string | null) {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
+// Broadcast so AuthProvider can drop the signed-in user and show the login page,
+// instead of leaving stale screens rendering "Session expired" on every panel.
+export const UNAUTHORIZED_EVENT = "sw:unauthorized";
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -46,7 +50,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
   if (response.status === 401) {
     setToken(null);
-    // Let route guards redirect to login on the next render.
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     throw new ApiError(401, "Session expired");
   }
   if (!response.ok) {

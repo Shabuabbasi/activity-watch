@@ -1,9 +1,13 @@
 import mongoose from "mongoose";
 
-// First-class record per device/machine reporting in. Devices are assigned to a
-// user so ingested events can be attributed to an employee.
+// First-class record per device/machine reporting in. Devices are bound to an
+// employee at agent login (deviceId is the stable key). Hostname remains unique for
+// ActivityWatch bucket compatibility and legacy ingest attribution.
 const deviceSchema = new mongoose.Schema(
   {
+    // Persistent client-generated UUID. Sparse so legacy rows can be backfilled.
+    deviceId: { type: String, unique: true, sparse: true, index: true },
+
     hostname: { type: String, required: true, unique: true },
     clients: { type: [String], default: [] },
     eventCount: { type: Number, default: 0 },
@@ -11,7 +15,13 @@ const deviceSchema = new mongoose.Schema(
     firstSeen: { type: Date },
     lastSeen: { type: Date },
 
-    // The employee this machine belongs to. Null until an admin assigns it.
+    os: { type: String, default: null },
+    appVersion: { type: String, default: null },
+    lastLoginAt: { type: Date, default: null },
+    boundSessionId: { type: String, default: null },
+
+    // The employee this machine belongs to. Set automatically on agent login;
+    // admin assign remains as an emergency override.
     assignedUserId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

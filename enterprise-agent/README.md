@@ -30,6 +30,18 @@ to be as close to zero as possible.
 
 ## How it works
 
+On startup the agent ensures an **employee session**:
+
+1. Load tokens from the macOS Keychain (or a locked file fallback).
+2. If the access token is valid, continue.
+3. If not, try the refresh token against `POST /api/agent/refresh`.
+4. If refresh fails, show a **Sign In** dialog (`POST /api/agent/login`).
+5. Login auto-binds `deviceId` + hostname to the employee and writes
+   `forwarder-identity.json` so `aw-server`'s forwarder can attach
+   `employeeId` / `deviceId` / `sessionId` + a Bearer token to every upload.
+
+No admin “assign device” step is required.
+
 Every heartbeat (default 10 seconds, but the API decides via
 `policy.heartbeatSeconds`) the agent does one cycle:
 

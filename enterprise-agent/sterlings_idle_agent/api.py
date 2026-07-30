@@ -79,13 +79,13 @@ def explain_status(status: Optional[int], hostname: Optional[str]) -> str:
     """Actionable operator guidance for the HTTP failures the agent expects."""
     if status == 401:
         return (
-            "the API rejected the agent token; check agentToken in the config file "
-            "or STERLINGS_AGENT_TOKEN and make sure it matches AGENT_TOKEN on the server"
+            "the API rejected credentials; sign in again on the desktop agent "
+            "(or check STERLINGS_AGENT_TOKEN if using the legacy shared secret)"
         )
     if status == 404:
         return (
-            "hostname {!r} is not a known device yet; an admin must assign it to an "
-            "employee under Admin -> Devices before idle tracking starts".format(hostname)
+            "hostname {!r} is not a known device yet; sign in on the desktop agent "
+            "so the device is auto-bound to your employee account".format(hostname)
         )
     if status == 429:
         return "the API is rate limiting this device; slowing down"
@@ -313,14 +313,19 @@ class EnterpriseApiClient:
         base_url: str,
         *,
         token: Optional[str] = None,
+        bearer_token: Optional[str] = None,
         timeout: float = 10.0,
         queue: Optional[DecisionQueue] = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._token = token
+        self._bearer_token = bearer_token
         self._timeout = timeout
         self._queue = queue
         self._flush_backoff = Backoff()
+
+    def set_bearer_token(self, token: Optional[str]) -> None:
+        self._bearer_token = token
 
     @property
     def base_url(self) -> str:
@@ -348,7 +353,9 @@ class EnterpriseApiClient:
         request.add_header("User-Agent", USER_AGENT)
         if data is not None:
             request.add_header("Content-Type", "application/json")
-        if self._token:
+        if self._bearer_token:
+            request.add_header("Authorization", "Bearer {}".format(self._bearer_token))
+        elif self._token:
             request.add_header("X-Agent-Token", self._token)
 
         try:

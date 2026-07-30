@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, getToken, setToken } from "./api";
+import { api, getToken, setToken, UNAUTHORIZED_EVENT } from "./api";
 import type { User } from "./types";
 
 interface AuthContextValue {
@@ -35,6 +35,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     refresh();
+  }, []);
+
+  // A token that expires mid-session must take the user back to login, not leave
+  // the dashboard rendering errors against a token that is already gone.
+  useEffect(() => {
+    function onUnauthorized() {
+      setUser(null);
+      setLoading(false);
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
   }, []);
 
   async function login(email: string, password: string) {

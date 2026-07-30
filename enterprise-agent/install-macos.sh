@@ -102,19 +102,27 @@ fi
 
 mkdir -p "$CONFIG_DIR" "$LAUNCH_AGENTS_DIR" "$(dirname "$LOG_PATH")"
 
-SWIFT_SOURCE="${AGENT_DIR}/macos_countdown_alert.swift"
-SWIFT_HELPER="${AGENT_DIR}/bin/macos-countdown-alert"
-if [[ -f "$SWIFT_SOURCE" ]] && command -v swiftc >/dev/null 2>&1; then
-  if [[ ! -x "$SWIFT_HELPER" || "$SWIFT_SOURCE" -nt "$SWIFT_HELPER" ]]; then
-    mkdir -p "${AGENT_DIR}/bin"
-    if swiftc -o "$SWIFT_HELPER" "$SWIFT_SOURCE" -framework AppKit -framework Foundation; then
-      chmod +x "$SWIFT_HELPER"
-      echo "Built countdown helper: $SWIFT_HELPER"
-    else
-      echo "warning: could not build $SWIFT_HELPER; popup will use osascript fallback" >&2
-    fi
+build_swift_helper() {
+  local source_name="$1" helper_name="$2" fallback="$3"
+  local swift_source="${AGENT_DIR}/${source_name}"
+  local swift_helper="${AGENT_DIR}/bin/${helper_name}"
+
+  [[ -f "$swift_source" ]] && command -v swiftc >/dev/null 2>&1 || return 0
+  [[ ! -x "$swift_helper" || "$swift_source" -nt "$swift_helper" ]] || return 0
+
+  mkdir -p "${AGENT_DIR}/bin"
+  if swiftc -o "$swift_helper" "$swift_source" -framework AppKit -framework Foundation; then
+    chmod +x "$swift_helper"
+    echo "Built helper: $swift_helper"
+  else
+    echo "warning: could not build $swift_helper; $fallback" >&2
   fi
-fi
+}
+
+build_swift_helper macos_countdown_alert.swift macos-countdown-alert \
+  "popup will use osascript fallback"
+build_swift_helper macos_login_window.swift macos-login-window \
+  "sign-in will use a plain osascript prompt"
 
 # Merge the requested settings into the existing config so a re-install does not
 # silently discard a token or hostname that was set on a previous run.

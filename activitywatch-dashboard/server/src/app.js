@@ -6,6 +6,7 @@ import { globalLimiter } from "./middleware/rateLimit.js";
 import { notFound, errorHandler } from "./middleware/error.js";
 import { ingestRouter } from "./routes/ingest.js";
 import { authRouter } from "./routes/auth.js";
+import { agentAuthRouter } from "./routes/agentAuth.js";
 import { meRouter } from "./routes/me.js";
 import { adminRouter } from "./routes/admin.js";
 import { reportsRouter } from "./routes/reports.js";
@@ -26,11 +27,13 @@ export function createApp() {
 
   app.get("/health", (_req, res) => res.json({ ok: true }));
 
-  // Public ingest seam for the ActivityWatch forwarder (no auth, rate-limited).
+  // Public ingest seam for the ActivityWatch forwarder (optional Bearer, rate-limited).
   app.use("/api", ingestRouter);
 
   // Enterprise API surface.
   app.use("/api/auth", authRouter);
+  // Desktop agent employee login / refresh / device bind (Time Doctor-style).
+  app.use("/api/agent", agentAuthRouter);
   app.use("/api/me", meRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/reports", reportsRouter);

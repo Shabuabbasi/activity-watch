@@ -1,5 +1,6 @@
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { Device } from "../models/Device.js";
+import crypto from "node:crypto";
 
 // Idempotent startup migrations that bring pre-existing events up to the current
 // schema and keep the Device collection consistent. Safe to run on every boot.
@@ -88,17 +89,30 @@ export async function runMigrations() {
         lastSeen: 1,
       },
     },
-    // whenMatched:merge preserves fields we own (e.g. assignedUserId).
+    // whenMatched:merge preserves fields we own (e.g. assignedUserId, deviceId).
     { $merge: { into: "devices", on: "hostname", whenMatched: "merge", whenNotMatched: "insert" } },
   ]);
 
+  // Backfill persistent deviceId for legacy rows created before agent login.
+  const missingIds = await Device.find({
+    $or: [{ deviceId: { $exists: false } }, { deviceId: null }],
+  }).select("_id");
+  for (const row of missingIds) {
+    await Device.updateOne(
+      { _id: row._id, $or: [{ deviceId: { $exists: false } }, { deviceId: null }] },
+      { $set: { deviceId: crypto.randomUUID() } }
+    );
+  }
+
   // Re-attribute events for any device that already has an assigned user but has
   // events missing userId (e.g. events ingested before assignment / this upgrade).
-  const assigned = await Device.find({ assignedUserId: { $ne: null } }).select("hostname assignedUserId").lean();
+  const assigned = await Device.find({ assignedUserId: { $ne: null } })
+    .select("hostname assignedUserId deviceId")
+    .lean();
   for (const device of assigned) {
     await ActivityEvent.updateMany(
       { hostname: device.hostname, userId: null },
-      { userId: device.assignedUserId }
+      { userId: device.assignedUserId, ...(device.deviceId ? { deviceId: device.deviceId } : {}) }
     );
   }
 }
