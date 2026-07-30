@@ -168,11 +168,11 @@ jobs:
           & $iscc "scripts\enterprise\sterlingsworks-setup.iss"
           Get-ChildItem dist\*.exe | Format-Table Name, Length
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: sterlingsworks-windows-agent
-          # Only the employee installer — zip/stock setup are large and optional.
-          path: dist/sterlingsworks-agent-setup.exe
-          if-no-files-found: error
-          retention-days: 3
+      # - name: Upload Windows artifacts
+      #   uses: actions/upload-artifact@v4
+        # with:
+        #   name: sterlingsworks-windows-agent
+        #   # Only the employee installer — zip/stock setup are large and optional.
+        #   path: dist/sterlingsworks-agent-setup.exe
+        #   if-no-files-found: error
+        #   retention-days: 3
