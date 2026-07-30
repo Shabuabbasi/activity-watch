@@ -25,10 +25,35 @@ Employee machine (unchanged ActivityWatch)                Enterprise platform (t
 ```
 
 ### How activity is linked to an employee
-Watchers identify a machine by its **hostname** (parsed from the ActivityWatch bucket id).
-An admin assigns each device to an employee on the **Devices** page. On ingest, the platform
-resolves `hostname → assignedUserId` and stamps `userId` onto every event. Assigning a device
-also backfills historical events for that machine. No per-machine configuration is required.
+On first launch the desktop agent shows an employee **login** (email + password). The API
+auto-creates/updates the device (`deviceId` + hostname) and binds it to that employee — no
+admin Devices assign step. Tokens live in the macOS Keychain; the agent writes a short-lived
+identity file that `aw-server`'s forwarder attaches to every uploaded event
+(`employeeId`, `deviceId`, `sessionId` + `Authorization: Bearer`).
+
+Legacy fallback: if an event arrives without a Bearer token, ingest still resolves
+`hostname → assignedUserId` so older installs keep working.
+
+### Sign In / Register window
+The window is a native AppKit helper (`enterprise-agent/macos_login_window.swift`, shipped
+prebuilt as `bin/macos-login-window`) that calls `/api/agent/login` and `/api/agent/register`
+itself, so a wrong password is shown inline. It degrades to Tk and then to plain osascript
+prompts where AppKit is unavailable. Clearing **Remember Me** keeps the refresh token out of
+the Keychain, so the next launch asks again.
+
+Its styling tracks the web dashboard on purpose: the colours are the `@theme` tokens in
+`client/src/index.css` and the layout follows `client/src/pages/Login.tsx`, down to the
+`sterlings-logo.png` copied into `enterprise-agent/assets/`. If you restyle the web login,
+update both.
+
+**Register** is hidden unless the server opts in, because an open endpoint would let anyone
+create a tracked account:
+
+| Variable | Effect |
+| --- | --- |
+| `ALLOW_AGENT_SIGNUP=true` | Shows Register and enables `/api/agent/register` |
+| `AGENT_SIGNUP_CODE=...` | Also requires that company code (adds the field to the form) |
+| `AGENT_SIGNUP_STATUS=disabled` | Creates the account but an admin must enable it under Users |
 
 ## Project layout
 
@@ -46,7 +71,7 @@ activitywatch-dashboard/
 │   │   ├── services/       # activity aggregation, dashboards, reports, idle state machine,
 │   │   │                   #   idle orchestration, meeting/reading detection, attendance, sweeper
 │   │   ├── controllers/    # thin idle / break / idle-config controllers
-│   │   ├── routes/         # ingest, auth, me, admin, reports, idle, breaks, idleConfig
+│   │   ├── routes/         # ingest, auth, agent auth, me, admin, reports, idle, breaks, idleConfig
 │   │   ├── sockets/        # authenticated live activity + activity-state feed
 │   │   ├── app.js          # express app assembly
 │   │   ├── index.js        # bootstrap
@@ -94,16 +119,18 @@ first login via **Settings**).
 
 The forked `aw-server` already forwards events. Ensure `backend_url` in the aw-server config
 points at this platform (default `http://localhost:4000/api/events/ingest`). Start ActivityWatch
-normally on each employee machine, then assign the device to an employee under **Devices**.
+normally on each employee machine. The desktop agent prompts for employee login, which
+auto-binds the device. Confirm it under **Admin → Devices**.
 
 For Mac/Windows employee installers and one-shot config scripts, see
 [`../scripts/enterprise/README.md`](../scripts/enterprise/README.md) and **DEPLOY.md §8**.
 
-### 4. Install the desktop idle agent (optional but recommended)
+### 4. Install the desktop idle agent (required for login + idle popup)
 
-The agent shows the native **Activity Check** popup and reports local input recency. Without it,
-idle detection still works from the forwarded AFK events — employees just never see a prompt, and
-unanswered idleness is confirmed by the server after the countdown.
+The agent signs the employee in (Keychain + forwarder identity file), shows the native
+**Activity Check** popup, and reports local input recency. Without login, new installs will
+not attribute activity to an employee. Without the agent at all, idle detection still works
+from forwarded AFK events, but there is no popup and no auth-based device bind.
 
 ```bash
 cd ../enterprise-agent
@@ -122,7 +149,7 @@ cd ../client && npm run typecheck && npm run build
 
 ## Roles
 
-- **Admin** — company dashboard, all employees, live/historical activity, device assignment,
+- **Admin** — company dashboard, all employees, live/historical activity, devices (auto-bound),
   reports (company-wide and per-employee), user management.
 - **Employee** — only their own dashboard, applications, websites, timeline, productivity, and
   reports. Employees can never access another employee's data (enforced server-side; every
@@ -286,8 +313,15 @@ path, which is not user-visible because the agent path drives the popup.
 | GET/POST | `/api/admin/users` | admin | List / create users |
 | GET/PATCH | `/api/admin/users/:id` | admin | View / update a user |
 | GET | `/api/admin/users/:id/{dashboard,activity}` | admin | Per-employee activity |
-| GET | `/api/admin/devices` | admin | List devices |
-| POST | `/api/admin/devices/:hostname/assign` | admin | Assign device to employee |
+| GET | `/api/admin/devices` | admin | List devices (auto-bound employees) |
+| POST | `/api/admin/devices/:hostname/assign` | admin | Emergency rebind only (optional) |
+| GET | `/api/agent/config` | public | Whether the desktop window may offer Register |
+| POST | `/api/agent/login` | public | Employee desktop login + auto device bind |
+| POST | `/api/agent/register` | public | Self-signup from the desktop window (off by default) |
+| POST | `/api/agent/refresh` | public | Rotate access/refresh tokens |
+| POST | `/api/agent/logout` | agent auth | Revoke agent session |
+| POST | `/api/agent/register-device` | agent auth | Re-register device metadata |
+| GET | `/api/agent/me` | agent auth | Profile + bound device |
 | GET | `/api/reports?scope=&period=&userId=&format=` | auth | Reports (json/csv/xlsx/pdf) |
 | POST | `/api/idle/state` | agent | Heartbeat local signals, returns state + popup directive |
 | POST | `/api/idle/continue` | agent | "Continue Working" — never creates an idle session |
@@ -299,9 +333,8 @@ path, which is not user-visible because the agent path drives the popup.
 | GET | `/api/breaks/sessions` | auth | Break sessions, filtered + paginated |
 | GET/PUT | `/api/config/idle` | admin | Idle policy (thresholds, countdown, popup, app lists) |
 
-Agent endpoints follow the **same trust model as `/api/events/ingest`**: the machine is identified
-by its ActivityWatch hostname, which an admin has already bound to an employee under **Devices**.
-Setting `AGENT_TOKEN` additionally requires an `X-Agent-Token` header on every agent call.
+Preferred agent trust model: **employee Bearer token** from `/api/agent/login` (device auto-bound).
+Legacy: hostname (+ optional `AGENT_TOKEN` / `X-Agent-Token`) still works for older installs.
 Employees are always hard-scoped to their own sessions; `/api/config/idle` is admin-only.
 
 ## Scalability & future-ready

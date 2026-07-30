@@ -1,0 +1,679 @@
+// Sign In / Register window for the Sterlings Works desktop agent.
+//
+// Styling mirrors the web dashboard: the palette below is the @theme block in
+// activitywatch-dashboard/client/src/index.css, and the layout follows
+// client/src/pages/Login.tsx (logo + wordmark above a bordered card).
+//
+// Reads a base64 JSON payload as argv[1], talks to /api/agent/login and
+// /api/agent/register itself so failures can be shown inline, and prints the
+// successful server response as one line of JSON on stdout. The Python agent
+// persists whatever is printed.
+//
+// Build (the DMG ships the compiled binary so employee Macs need no toolchain):
+//   swiftc -O -o bin/macos-login-window macos_login_window.swift \
+//     -framework AppKit -framework Foundation
+
+import AppKit
+import Foundation
+
+// MARK: - Payload
+
+let payload: [String: Any] = {
+    guard CommandLine.arguments.count > 1,
+          let data = Data(base64Encoded: CommandLine.arguments[1]),
+          let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return [:] }
+    return parsed
+}()
+
+func payloadString(_ key: String, _ fallback: String = "") -> String {
+    (payload[key] as? String) ?? fallback
+}
+
+func payloadBool(_ key: String, _ fallback: Bool = false) -> Bool {
+    (payload[key] as? Bool) ?? fallback
+}
+
+let apiBase: String = {
+    let raw = payloadString("apiBase")
+    return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+}()
+let windowTitle = payloadString("title", "Sterlings Works")
+let allowRegister = payloadBool("allowRegister", false)
+let requireCompanyCode = payloadBool("requireCompanyCode", false)
+let requestTimeout = (payload["timeout"] as? Double) ?? 20
+
+// MARK: - Style
+
+func hexColor(_ value: UInt32) -> NSColor {
+    NSColor(
+        srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+        green: CGFloat((value >> 8) & 0xFF) / 255,
+        blue: CGFloat(value & 0xFF) / 255,
+        alpha: 1
+    )
+}
+
+// --color-* tokens from the dashboard's index.css.
+let colorBg = hexColor(0xF4_F7FF)
+let colorPanel = hexColor(0xFF_FFFF)
+let colorPanel2 = hexColor(0xEE_F4FF)
+let colorBorder = hexColor(0xE2_E8F0)
+let colorInk = hexColor(0x11_1827)
+let colorMuted = hexColor(0x4B_5563)
+let colorBrand = hexColor(0x00_66FF)
+let colorBrand2 = hexColor(0x00_CCFF)
+let colorDanger = hexColor(0xB4_2318)
+let colorSuccess = hexColor(0x02_7A48)
+
+let contentWidth: CGFloat = 420
+let outerPadding: CGFloat = 28
+// Content runs under the transparent titlebar, so keep clear of the traffic lights.
+let titlebarInset: CGFloat = 34
+
+let logoImage: NSImage? = {
+    let path = payloadString("logoPath")
+    guard !path.isEmpty else { return nil }
+    return NSImage(contentsOfFile: path)
+}()
+
+/// "Works" in the dashboard's brand gradient, rendered by masking a gradient with
+/// the glyphs so it matches `.gradient-text` in index.css.
+func gradientTextImage(_ text: String, font: NSFont) -> NSImage {
+    let attributed = NSAttributedString(
+        string: text, attributes: [.font: font, .foregroundColor: NSColor.black]
+    )
+    let size = NSSize(width: ceil(attributed.size().width), height: ceil(attributed.size().height))
+    let image = NSImage(size: size)
+    image.lockFocus()
+    attributed.draw(at: .zero)
+    NSGraphicsContext.current?.compositingOperation = .sourceIn
+    NSGradient(starting: colorBrand, ending: colorBrand2)?
+        .draw(in: NSRect(origin: .zero, size: size), angle: 0)
+    image.unlockFocus()
+    return image
+}
+
+// MARK: - Views
+
+/// Fallback mark when the bundled logo is missing.
+final class LogoFallbackView: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 44, height: 44) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rounded = NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12)
+        colorBrand.setFill()
+        rounded.fill()
+
+        let check = NSBezierPath()
+        check.move(to: NSPoint(x: bounds.width * 0.26, y: bounds.height * 0.52))
+        check.line(to: NSPoint(x: bounds.width * 0.44, y: bounds.height * 0.33))
+        check.line(to: NSPoint(x: bounds.width * 0.76, y: bounds.height * 0.68))
+        check.lineWidth = 4
+        check.lineCapStyle = .round
+        check.lineJoinStyle = .round
+        NSColor.white.setStroke()
+        check.stroke()
+    }
+}
+
+/// Caption above a filled, bordered text field. Mirrors `.input` in index.css.
+final class FieldRow: NSView, NSTextFieldDelegate {
+    let field: NSTextField
+    private let box = NSView()
+
+    init(caption: String, secure: Bool = false, placeholder: String) {
+        field = secure ? NSSecureTextField() : NSTextField()
+        super.init(frame: .zero)
+
+        let label = NSTextField(labelWithString: caption)
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = colorMuted
+
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
+        field.textColor = colorInk
+        field.delegate = self
+        field.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: colorMuted, .font: NSFont.systemFont(ofSize: 13)]
+        )
+
+        box.wantsLayer = true
+        box.layer?.backgroundColor = colorPanel2.cgColor
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = colorBorder.cgColor
+        box.layer?.cornerRadius = 8
+        box.addSubview(field)
+
+        addSubview(label)
+        addSubview(box)
+        for view in [label, box, field] { view.translatesAutoresizingMaskIntoConstraints = false }
+
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+
+            box.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 6),
+            box.leadingAnchor.constraint(equalTo: leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: trailingAnchor),
+            box.bottomAnchor.constraint(equalTo: bottomAnchor),
+            box.heightAnchor.constraint(equalToConstant: 36),
+
+            field.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 11),
+            field.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -11),
+            field.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    var value: String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var rawValue: String { field.stringValue }
+
+    // `.input` focuses to the brand colour on the web.
+    func controlTextDidBeginEditing(_ obj: Notification) {
+        box.layer?.borderColor = colorBrand.cgColor
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        box.layer?.borderColor = colorBorder.cgColor
+    }
+}
+
+/// Brand gradient button, matching `.btn-primary`.
+final class GradientButton: NSButton {
+    private let gradient = CAGradientLayer()
+    private var text = ""
+
+    init(title: String) {
+        super.init(frame: .zero)
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.masksToBounds = true
+
+        gradient.colors = [colorBrand.cgColor, colorBrand2.cgColor]
+        gradient.startPoint = CGPoint(x: 0, y: 1)
+        gradient.endPoint = CGPoint(x: 1, y: 0)
+        layer?.addSublayer(gradient)
+
+        setTitle(title)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layout() {
+        super.layout()
+        gradient.frame = bounds
+    }
+
+    func setTitle(_ value: String) {
+        text = value
+        attributedTitle = NSAttributedString(
+            string: value,
+            attributes: [
+                .foregroundColor: NSColor.white,
+                .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
+            ]
+        )
+    }
+
+    /// `.btn-primary:disabled` drops to 50% opacity.
+    var busy: Bool = false {
+        didSet {
+            isEnabled = !busy
+            alphaValue = busy ? 0.5 : 1
+            setTitle(busy ? "Please wait..." : text)
+        }
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
+func linkButton(_ text: String, color: NSColor, bold: Bool, target: AnyObject, action: Selector) -> NSButton {
+    let button = NSButton(title: "", target: target, action: action)
+    button.isBordered = false
+    button.attributedTitle = NSAttributedString(
+        string: text,
+        attributes: [
+            .foregroundColor: color,
+            .font: NSFont.systemFont(ofSize: 11, weight: bold ? .semibold : .regular),
+        ]
+    )
+    return button
+}
+
+// MARK: - Controller
+
+final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
+    private let window: NSWindow
+    private let card = NSView()
+    private let cardStack = NSStackView()
+
+    private let heading = NSTextField(labelWithString: "Sign in")
+    private let banner = NSTextField(labelWithString: "")
+    private let nameRow = FieldRow(caption: "Full name", placeholder: "Your name")
+    private let emailRow = FieldRow(caption: "Email", placeholder: "you@company.com")
+    private let passwordRow = FieldRow(caption: "Password", secure: true, placeholder: "Password")
+    private let codeRow = FieldRow(caption: "Company code", placeholder: "Company code")
+    private let rememberBox = NSButton(checkboxWithTitle: "Remember Me", target: nil, action: nil)
+    private var forgotButton = NSButton()
+    private let submitButton: GradientButton
+    private let footerText = NSTextField(labelWithString: "")
+    private var footerAction = NSButton()
+    private let optionsRow = NSStackView()
+    private let footerRow = NSStackView()
+
+    private var registering = false
+    private var emitted = false
+
+    override init() {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: contentWidth, height: 560),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        submitButton = GradientButton(title: "Sign in")
+        super.init()
+
+        submitButton.target = self
+        submitButton.action = #selector(submit)
+
+        // Chrome that reads as a normal macOS app window: real traffic lights, no
+        // heavy title bar, draggable anywhere.
+        window.title = windowTitle
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = colorBg
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.center()
+
+        build()
+        render()
+        applyInitialBanner()
+    }
+
+    // MARK: Layout
+
+    private func build() {
+        let root = NSView()
+        root.wantsLayer = true
+        root.layer?.backgroundColor = colorBg.cgColor
+        window.contentView = root
+
+        let header = buildHeader()
+        buildCard()
+
+        let outer = NSStackView(views: [header, card])
+        outer.orientation = .vertical
+        outer.alignment = .leading
+        outer.spacing = 20
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(outer)
+
+        NSLayoutConstraint.activate([
+            outer.topAnchor.constraint(equalTo: root.topAnchor, constant: titlebarInset),
+            outer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: outerPadding),
+            outer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -outerPadding),
+            card.widthAnchor.constraint(equalTo: outer.widthAnchor),
+            header.widthAnchor.constraint(equalTo: outer.widthAnchor),
+        ])
+    }
+
+    private func buildHeader() -> NSView {
+        let mark: NSView
+        if let logoImage = logoImage {
+            let imageView = NSImageView(image: logoImage)
+            imageView.imageScaling = .scaleProportionallyUpOrDown
+            mark = imageView
+        } else {
+            mark = LogoFallbackView()
+        }
+        mark.translatesAutoresizingMaskIntoConstraints = false
+        mark.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        let wordmarkFont = NSFont.systemFont(ofSize: 20, weight: .bold)
+        let sterlings = NSTextField(labelWithString: "Sterlings ")
+        sterlings.font = wordmarkFont
+        sterlings.textColor = colorInk
+        let works = NSImageView(image: gradientTextImage("Works", font: wordmarkFont))
+        works.translatesAutoresizingMaskIntoConstraints = false
+        works.widthAnchor.constraint(equalToConstant: works.image?.size.width ?? 0).isActive = true
+        works.heightAnchor.constraint(equalToConstant: works.image?.size.height ?? 0).isActive = true
+
+        let wordmark = NSStackView(views: [sterlings, works])
+        wordmark.orientation = .horizontal
+        wordmark.spacing = 0
+        wordmark.alignment = .centerY
+
+        let subtitle = NSTextField(labelWithString: "Enterprise activity monitoring")
+        subtitle.font = .systemFont(ofSize: 12)
+        subtitle.textColor = colorMuted
+
+        let titles = NSStackView(views: [wordmark, subtitle])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 2
+
+        let header = NSStackView(views: [mark, titles])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 12
+        return header
+    }
+
+    private func buildCard() {
+        // `.card`: white panel, 1px border, 16px radius, soft shadow.
+        card.wantsLayer = true
+        card.layer?.backgroundColor = colorPanel.cgColor
+        card.layer?.cornerRadius = 16
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = colorBorder.cgColor
+        card.layer?.shadowColor = colorBrand.withAlphaComponent(0.10).cgColor
+        card.layer?.shadowOpacity = 1
+        card.layer?.shadowRadius = 12
+        card.layer?.shadowOffset = CGSize(width: 0, height: -2)
+        card.layer?.masksToBounds = false
+
+        heading.font = .systemFont(ofSize: 16, weight: .semibold)
+        heading.textColor = colorInk
+
+        banner.font = .systemFont(ofSize: 12)
+        banner.textColor = colorDanger
+        banner.maximumNumberOfLines = 3
+        banner.lineBreakMode = .byWordWrapping
+        banner.preferredMaxLayoutWidth = contentWidth - (outerPadding * 2) - 40
+
+        rememberBox.state = .on
+        rememberBox.attributedTitle = NSAttributedString(
+            string: "Remember Me",
+            attributes: [.foregroundColor: colorMuted, .font: NSFont.systemFont(ofSize: 11)]
+        )
+        forgotButton = linkButton(
+            "Forgot Password?", color: colorBrand, bold: false, target: self,
+            action: #selector(forgotPassword)
+        )
+        optionsRow.orientation = .horizontal
+        optionsRow.addView(rememberBox, in: .leading)
+        optionsRow.addView(forgotButton, in: .trailing)
+
+        footerText.font = .systemFont(ofSize: 11)
+        footerText.textColor = colorMuted
+        footerAction = linkButton(
+            "REGISTER", color: colorBrand, bold: true, target: self, action: #selector(toggleMode)
+        )
+        footerRow.orientation = .vertical
+        footerRow.alignment = .centerX
+        footerRow.spacing = 2
+        footerRow.addView(footerText, in: .center)
+        footerRow.addView(footerAction, in: .center)
+
+        cardStack.orientation = .vertical
+        cardStack.alignment = .leading
+        cardStack.spacing = 14
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(cardStack)
+
+        NSLayoutConstraint.activate([
+            cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+        ])
+
+        for view in [heading, banner, nameRow, emailRow, passwordRow, codeRow, optionsRow, submitButton, footerRow] {
+            cardStack.addView(view, in: .top)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+        }
+        submitButton.heightAnchor.constraint(equalToConstant: 42).isActive = true
+
+        for row in [nameRow, emailRow, passwordRow, codeRow] {
+            row.field.target = self
+            row.field.action = #selector(submit)
+        }
+    }
+
+    private func render() {
+        nameRow.isHidden = !registering
+        codeRow.isHidden = !(registering && requireCompanyCode)
+        footerRow.isHidden = !allowRegister
+        // Resetting a password only makes sense for an account that already exists.
+        forgotButton.isHidden = registering
+        banner.isHidden = banner.stringValue.isEmpty
+
+        heading.stringValue = registering ? "Create your account" : "Sign in"
+        submitButton.setTitle(registering ? "Create account" : "Sign in")
+        footerText.stringValue = registering ? "Already have an account?" : "Don't have an account?"
+        footerAction.attributedTitle = NSAttributedString(
+            string: registering ? "SIGN IN" : "REGISTER",
+            attributes: [
+                .foregroundColor: colorBrand,
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            ]
+        )
+
+        window.layoutIfNeeded()
+        let height = cardStack.fittingSize.height + 40 + 44 + titlebarInset + (outerPadding * 2) + 20
+        window.setContentSize(NSSize(width: contentWidth, height: height))
+        window.makeFirstResponder((registering ? nameRow : emailRow).field)
+    }
+
+    private func applyInitialBanner() {
+        emailRow.field.stringValue = payloadString("email")
+        if !payloadString("error").isEmpty {
+            show(payloadString("error"), tone: colorDanger)
+        } else if !payloadString("notice").isEmpty {
+            show(payloadString("notice"), tone: colorSuccess)
+        }
+    }
+
+    func present() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func show(_ message: String, tone: NSColor) {
+        banner.textColor = tone
+        banner.stringValue = message
+        banner.isHidden = message.isEmpty
+        window.layoutIfNeeded()
+    }
+
+    // MARK: Actions
+
+    @objc private func toggleMode() {
+        registering.toggle()
+        banner.stringValue = ""
+        render()
+    }
+
+    @objc private func forgotPassword() {
+        let alert = NSAlert()
+        alert.messageText = "Reset your password"
+        alert.informativeText =
+            "Ask your administrator to reset it from the Sterlings dashboard, then sign in again."
+        alert.alertStyle = .informational
+        alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
+    @objc private func submit() {
+        guard !submitButton.busy else { return }
+
+        let email = emailRow.value
+        let password = passwordRow.rawValue
+        guard !email.isEmpty, !password.isEmpty else {
+            return show("Email and password are required.", tone: colorDanger)
+        }
+
+        var body: [String: Any] = [
+            "email": email,
+            "password": password,
+            "deviceId": payloadString("deviceId"),
+            "hostname": payloadString("hostname"),
+            "os": payloadString("os"),
+            "appVersion": payloadString("appVersion"),
+        ]
+        var path = "/api/agent/login"
+
+        if registering {
+            guard !nameRow.value.isEmpty else {
+                return show("Please enter your full name.", tone: colorDanger)
+            }
+            guard password.count >= 8 else {
+                return show("Password must be at least 8 characters.", tone: colorDanger)
+            }
+            if requireCompanyCode && codeRow.value.isEmpty {
+                return show("A company code is required to register.", tone: colorDanger)
+            }
+            path = "/api/agent/register"
+            body["name"] = nameRow.value
+            if !codeRow.value.isEmpty { body["companyCode"] = codeRow.value }
+        }
+
+        show("", tone: colorDanger)
+        submitButton.busy = true
+        post(path: path, body: body) { [weak self] status, json, transportError in
+            guard let self = self else { return }
+            self.submitButton.busy = false
+            self.handle(status: status, json: json, transportError: transportError)
+        }
+    }
+
+    private func handle(status: Int, json: [String: Any]?, transportError: String?) {
+        if let transportError = transportError {
+            return show("Cannot reach the Sterlings server: \(transportError)", tone: colorDanger)
+        }
+
+        // Registration that needs an admin to enable the account.
+        if status == 202, let message = json?["message"] as? String {
+            registering = false
+            render()
+            return show(message, tone: colorSuccess)
+        }
+
+        guard (200..<300).contains(status), let json = json else {
+            let detail = (json?["error"] as? String)
+                ?? (status == 401 ? "Incorrect email or password." : "Request failed (HTTP \(status)).")
+            return show(detail, tone: colorDanger)
+        }
+
+        var result = json
+        result["action"] = registering ? "register" : "login"
+        result["remember"] = rememberBox.state == .on
+        emit(result)
+    }
+
+    private func post(
+        path: String,
+        body: [String: Any],
+        completion: @escaping (Int, [String: Any]?, String?) -> Void
+    ) {
+        guard let url = URL(string: apiBase + path) else {
+            return completion(0, nil, "invalid server URL")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = requestTimeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let json = data.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            } ?? nil
+            DispatchQueue.main.async {
+                completion(status, json, error?.localizedDescription)
+            }
+        }.resume()
+    }
+
+    /// Print exactly one line of JSON, then leave.
+    private func emit(_ result: [String: Any]) {
+        guard !emitted else { return }
+        emitted = true
+        if let data = try? JSONSerialization.data(withJSONObject: result),
+           let line = String(data: data, encoding: .utf8) {
+            print(line)
+        } else {
+            print("{\"action\":\"cancel\"}")
+        }
+        fflush(stdout)
+        exit(0)
+    }
+
+    private func emitCancel() {
+        guard !emitted else { return }
+        emitted = true
+        print("{\"action\":\"cancel\"}")
+        fflush(stdout)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        emitCancel()
+        exit(0)
+    }
+
+    // Cmd+Q must still tell the agent that nobody signed in.
+    func applicationWillTerminate(_ notification: Notification) {
+        emitCancel()
+    }
+}
+
+// MARK: - Menu
+
+/// Without a menu bar the text fields get no Cmd+C/V/A, which feels broken.
+func buildMainMenu() -> NSMenu {
+    let mainMenu = NSMenu()
+
+    let appItem = NSMenuItem()
+    let appMenu = NSMenu()
+    appMenu.addItem(
+        withTitle: "Hide \(windowTitle)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"
+    )
+    appMenu.addItem(.separator())
+    appMenu.addItem(
+        withTitle: "Quit \(windowTitle)",
+        action: #selector(NSApplication.terminate(_:)),
+        keyEquivalent: "q"
+    )
+    appItem.submenu = appMenu
+    mainMenu.addItem(appItem)
+
+    let editItem = NSMenuItem()
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+    editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    editMenu.addItem(.separator())
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(
+        withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"
+    )
+    editItem.submenu = editMenu
+    mainMenu.addItem(editItem)
+
+    return mainMenu
+}
+
+// MARK: - Main
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+app.mainMenu = buildMainMenu()
+if let logoImage = logoImage { app.applicationIconImage = logoImage }
+let controller = LoginController()
+app.delegate = controller
+controller.present()
+app.run()

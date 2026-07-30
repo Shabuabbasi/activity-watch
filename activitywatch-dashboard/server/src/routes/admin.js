@@ -159,14 +159,25 @@ adminRouter.get("/devices", async (_req, res, next) => {
     const devices = await Device.find().sort({ lastSeen: -1 }).populate("assignedUserId", "name email").lean();
     res.json(
       devices.map((d) => ({
+        deviceId: d.deviceId || null,
         hostname: d.hostname,
+        os: d.os || null,
+        appVersion: d.appVersion || null,
         clients: d.clients,
         events: d.eventCount,
         totalDuration: d.totalDuration,
         firstSeen: d.firstSeen,
         lastSeen: d.lastSeen,
+        lastLoginAt: d.lastLoginAt || null,
         online: isOnline(d.lastSeen),
-        assignedTo: d.assignedUserId ? { id: d.assignedUserId._id, name: d.assignedUserId.name, email: d.assignedUserId.email } : null,
+        // Devices are auto-bound on employee agent login; "employee" is the display name.
+        employee: d.assignedUserId
+          ? { id: d.assignedUserId._id, name: d.assignedUserId.name, email: d.assignedUserId.email }
+          : null,
+        // Kept for older clients during rollout.
+        assignedTo: d.assignedUserId
+          ? { id: d.assignedUserId._id, name: d.assignedUserId.name, email: d.assignedUserId.email }
+          : null,
       }))
     );
   } catch (error) {
@@ -174,8 +185,7 @@ adminRouter.get("/devices", async (_req, res, next) => {
   }
 });
 
-// Assign (or unassign) a device to an employee and backfill historical events so
-// past activity from this machine attaches to the employee.
+// Emergency override only. Normal binding happens via POST /api/agent/login.
 adminRouter.post("/devices/:hostname/assign", validate(assignSchema), async (req, res, next) => {
   try {
     const { userId } = req.body;

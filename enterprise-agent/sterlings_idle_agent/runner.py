@@ -35,6 +35,7 @@ from .api import (
     EnterpriseApiClient,
     explain_status,
 )
+from .auth_session import ensure_authenticated
 from .awatch import AwClient, LocalSignals
 from .config import (
     DEFAULT_HEARTBEAT_SECONDS,
@@ -165,6 +166,7 @@ class _PendingPopup:
 _DIALOG_FOREGROUND_APPS = frozenset(
     {
         "macos-countdown-alert",
+        "macos-login-window",
         "osascript",
         "python",
         "python3",
@@ -231,11 +233,18 @@ class AgentRunner:
             logger.error("Refusing to start: %s", exc)
             return EXIT_ALREADY_RUNNING
 
+        session = ensure_authenticated(self._config, interactive=True)
+        if session is None:
+            lock.release()
+            return EXIT_FAILURE
+        self._api.set_bearer_token(session.access_token)
+
         logger.info(
-            "Agent starting: api=%s aw=%s dialogs=%s",
+            "Agent starting: api=%s aw=%s dialogs=%s user=%s",
             self._config.api_url,
             self._config.aw_url,
             self._backend.name if self._backend else "disabled",
+            session.user_email or session.employee_id,
         )
         try:
             while not self._shutdown.is_set():
@@ -264,6 +273,10 @@ class AgentRunner:
             locked = False
 
         try:
+            session = ensure_authenticated(self._config, interactive=True)
+            if session is None:
+                return EXIT_FAILURE
+            self._api.set_bearer_token(session.access_token)
             delivered = self._cycle()
             self._await_dialogs()
         except Exception:

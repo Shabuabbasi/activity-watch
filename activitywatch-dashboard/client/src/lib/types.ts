@@ -243,13 +243,19 @@ export interface AdminUserRow {
 }
 
 export interface DeviceRow {
+  deviceId?: string | null;
   hostname: string;
+  os?: string | null;
+  appVersion?: string | null;
   clients: string[];
   events: number;
   totalDuration: number;
   firstSeen?: string;
   lastSeen?: string;
+  lastLoginAt?: string | null;
   online: boolean;
+  employee?: { id: string; name: string; email: string } | null;
+  /** @deprecated Use employee — kept during rollout */
   assignedTo: { id: string; name: string; email: string } | null;
 }
 

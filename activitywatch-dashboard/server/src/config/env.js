@@ -19,12 +19,25 @@ export const env = {
     secret: process.env.JWT_SECRET || "dev-insecure-change-me",
     // Access token lifetime. Sessions are tracked server-side so tokens can be revoked.
     accessTtl: process.env.JWT_ACCESS_TTL || "12h",
+    // Opaque refresh tokens for desktop agents (hashed at rest on the Session).
+    refreshTtl: process.env.JWT_REFRESH_TTL || "30d",
   },
 
   // Desktop idle agent. The token is optional: when set, every /api/idle and
   // /api/breaks agent call must present it as X-Agent-Token.
   agent: {
     token: process.env.AGENT_TOKEN || "",
+  },
+
+  // "Register" on the desktop login window. Off by default: in an employee
+  // monitoring product an open endpoint would let anyone create a tracked account.
+  agentSignup: {
+    enabled: process.env.ALLOW_AGENT_SIGNUP === "true",
+    // When set, registration also requires this shared company code.
+    code: process.env.AGENT_SIGNUP_CODE || "",
+    // "active" starts tracking immediately; "disabled" waits for an admin to
+    // enable the user under Admin → Users.
+    status: process.env.AGENT_SIGNUP_STATUS === "disabled" ? "disabled" : "active",
   },
 
   // Idle sweeper. The source of truth for popup countdowns and offline session

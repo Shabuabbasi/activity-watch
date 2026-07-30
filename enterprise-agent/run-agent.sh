@@ -14,18 +14,22 @@ AGENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONPATH="${AGENT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 export PYTHONUNBUFFERED=1
 
-# Pre-compile the macOS countdown helper so the first popup appears immediately.
+# Pre-compile the macOS helpers so the first popup and the login window appear
+# immediately. The DMG ships them prebuilt; this only rebuilds a stale binary.
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  SWIFT_SOURCE="${AGENT_DIR}/macos_countdown_alert.swift"
-  SWIFT_HELPER="${AGENT_DIR}/bin/macos-countdown-alert"
-  if [[ -f "$SWIFT_SOURCE" ]] && command -v swiftc >/dev/null 2>&1; then
-    if [[ ! -x "$SWIFT_HELPER" || "$SWIFT_SOURCE" -nt "$SWIFT_HELPER" ]]; then
-      mkdir -p "${AGENT_DIR}/bin"
-      if swiftc -o "$SWIFT_HELPER" "$SWIFT_SOURCE" -framework AppKit -framework Foundation >/dev/null 2>&1; then
-        chmod +x "$SWIFT_HELPER"
+  for helper in "macos_countdown_alert.swift:macos-countdown-alert" \
+                "macos_login_window.swift:macos-login-window"; do
+    SWIFT_SOURCE="${AGENT_DIR}/${helper%%:*}"
+    SWIFT_HELPER="${AGENT_DIR}/bin/${helper##*:}"
+    if [[ -f "$SWIFT_SOURCE" ]] && command -v swiftc >/dev/null 2>&1; then
+      if [[ ! -x "$SWIFT_HELPER" || "$SWIFT_SOURCE" -nt "$SWIFT_HELPER" ]]; then
+        mkdir -p "${AGENT_DIR}/bin"
+        if swiftc -o "$SWIFT_HELPER" "$SWIFT_SOURCE" -framework AppKit -framework Foundation >/dev/null 2>&1; then
+          chmod +x "$SWIFT_HELPER"
+        fi
       fi
     fi
-  fi
+  done
 fi
 
 has_tkinter() {

@@ -18,14 +18,18 @@ const eventSchema = new mongoose.Schema(
     client: { type: String, required: true },
     hostname: { type: String, required: true },
 
-    // Employee attribution, resolved from the device at ingest time. Denormalised
-    // onto the event so per-user queries stay a single indexed lookup.
+    // Employee attribution, resolved at ingest from Bearer token or device binding.
+    // Denormalised so per-user queries stay a single indexed lookup.
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       default: null,
       index: true,
     },
+
+    // Optional identity fields from auth-aware forwarders (employee login flow).
+    deviceId: { type: String, default: null, index: true },
+    sessionId: { type: String, default: null },
 
     eventType: {
       type: String,

@@ -93,9 +93,11 @@ rsync -a --delete \
 chmod +x "$APP/Contents/Resources/enterprise-agent/install-macos.sh" \
   "$APP/Contents/Resources/enterprise-agent/uninstall-macos.sh" \
   "$APP/Contents/Resources/enterprise-agent/run-agent.sh" || true
-if [[ -f "$APP/Contents/Resources/enterprise-agent/bin/macos-countdown-alert" ]]; then
-  chmod +x "$APP/Contents/Resources/enterprise-agent/bin/macos-countdown-alert"
-fi
+for helper in macos-countdown-alert macos-login-window; do
+  if [[ -f "$APP/Contents/Resources/enterprise-agent/bin/$helper" ]]; then
+    chmod +x "$APP/Contents/Resources/enterprise-agent/bin/$helper"
+  fi
+done
 
 cp "$POSTINSTALL_SRC" "$APP/Contents/Resources/enterprise/postinstall-mac.sh"
 chmod +x "$APP/Contents/Resources/enterprise/postinstall-mac.sh"
@@ -147,6 +149,10 @@ test -d "$APP/Contents/Resources/enterprise-agent/sterlings_idle_agent" \
   || { echo "ERROR: bundled enterprise-agent missing"; exit 1; }
 test -x "$APP/Contents/Resources/enterprise/postinstall-mac.sh" \
   || { echo "ERROR: bundled postinstall missing"; exit 1; }
+test -x "$APP/Contents/Resources/enterprise-agent/bin/macos-login-window" \
+  || echo "warning: prebuilt login window missing; sign-in falls back to osascript prompts" >&2
+test -f "$APP/Contents/Resources/enterprise-agent/assets/sterlings-logo.png" \
+  || echo "warning: login window logo missing; a plain mark will be drawn instead" >&2
 
 echo "==> Creating $DMG"
 rm -f "$DMG"
@@ -194,7 +200,8 @@ echo
 echo "Done."
 echo "  1. Open /Applications/ActivityWatch.app (right-click → Open if blocked)."
 echo "  2. Allow Accessibility under System Settings → Privacy & Security."
-echo "  3. In the dashboard, assign this Mac under Admin → Devices."
+echo "  3. Sign in with your work email when the Activity Check agent prompts you."
+echo "     That automatically binds this Mac to your account (no admin step)."
 echo
 read -r -p "Press Enter to close…" _
 EOF
@@ -217,7 +224,7 @@ xattr -cr /Applications/ActivityWatch.app
 open /Applications/ActivityWatch.app
 
   3. Allow Accessibility under System Settings → Privacy & Security
-  4. Admin: assign this Mac under Devices on the dashboard
+  4. Sign in with your work email when prompted (auto-binds this Mac)
 
 If you prefer the Setup script:
   - Right-click "Setup SterlingsWorks.command" → Open → Open

@@ -4,13 +4,16 @@ import { Device } from "../models/Device.js";
 import { parseBucketId, eventTypeForClient } from "../utils/bucket.js";
 import { emitActivity } from "../sockets/index.js";
 import { ingestLimiter } from "../middleware/rateLimit.js";
+import { optionalBearerAuth } from "../middleware/optionalBearerAuth.js";
 
 export const ingestRouter = Router();
 
-// Receives forwarded ActivityWatch heartbeats. This is the integration seam with
-// the upstream aw-server forwarder (forwarder.py -> BACKEND_URL). Events are
-// attributed to an employee by resolving the device's assigned user.
-ingestRouter.post("/events/ingest", ingestLimiter, async (req, res, next) => {
+// Receives forwarded ActivityWatch heartbeats. Attribution priority:
+//   1. Valid Bearer token (employee login) → userId from token
+//   2. Legacy: hostname → Device.assignedUserId
+//   3. else null (unclaimed)
+// Watchers and collection are unchanged; only identity annotation is accepted here.
+ingestRouter.post("/events/ingest", ingestLimiter, optionalBearerAuth, async (req, res, next) => {
   try {
     const { source, bucket_id: bucketId, event } = req.body;
     if (!source || !bucketId || !event?.timestamp) {
@@ -21,9 +24,36 @@ ingestRouter.post("/events/ingest", ingestLimiter, async (req, res, next) => {
     const start = new Date(event.timestamp);
     const duration = Number(event.duration) || 0;
 
-    // Resolve the employee that owns this device (null until an admin assigns it).
-    const device = await Device.findOne({ hostname }).select("assignedUserId").lean();
-    const userId = device?.assignedUserId || null;
+    const bodyDeviceId =
+      typeof req.body.deviceId === "string" && req.body.deviceId.trim()
+        ? req.body.deviceId.trim()
+        : null;
+    const bodySessionId =
+      typeof req.body.sessionId === "string" && req.body.sessionId.trim()
+        ? req.body.sessionId.trim()
+        : null;
+
+    let device = null;
+    if (bodyDeviceId) {
+      device = await Device.findOne({ deviceId: bodyDeviceId })
+        .select("assignedUserId deviceId hostname")
+        .lean();
+    }
+    if (!device) {
+      device = await Device.findOne({ hostname }).select("assignedUserId deviceId hostname").lean();
+    }
+
+    let userId = null;
+    let sessionId = null;
+    const deviceId = bodyDeviceId || device?.deviceId || null;
+
+    if (req.auth?.id) {
+      userId = req.auth.id;
+      sessionId = bodySessionId || req.auth.sessionId || null;
+    } else {
+      userId = device?.assignedUserId || null;
+      sessionId = bodySessionId || null;
+    }
 
     const doc = {
       source,
@@ -31,6 +61,8 @@ ingestRouter.post("/events/ingest", ingestLimiter, async (req, res, next) => {
       client,
       hostname,
       userId,
+      deviceId,
+      sessionId,
       eventType: eventTypeForClient(client),
       eventTimestamp: start,
       endTimestamp: new Date(start.getTime() + duration * 1000),
@@ -46,16 +78,19 @@ ingestRouter.post("/events/ingest", ingestLimiter, async (req, res, next) => {
     const stored = result.value;
     const isNewEvent = !result.lastErrorObject?.updatedExisting;
 
-    await Device.updateOne(
-      { hostname },
-      {
-        $set: { lastSeen: start },
-        $min: { firstSeen: start },
-        $addToSet: { clients: client },
-        ...(isNewEvent ? { $inc: { eventCount: 1, totalDuration: duration } } : {}),
-      },
-      { upsert: true }
-    );
+    const deviceUpdate = {
+      $set: { lastSeen: start },
+      $min: { firstSeen: start },
+      $addToSet: { clients: client },
+      ...(isNewEvent ? { $inc: { eventCount: 1, totalDuration: duration } } : {}),
+    };
+    if (deviceId) deviceUpdate.$set.deviceId = deviceId;
+    // Only stamp assignedUserId from a verified Bearer login when the device has none yet.
+    if (req.auth?.id && !device?.assignedUserId) {
+      deviceUpdate.$set.assignedUserId = req.auth.id;
+    }
+
+    await Device.updateOne({ hostname }, deviceUpdate, { upsert: true });
 
     emitActivity(stored.toObject());
     res.status(201).json({ id: stored.id });
