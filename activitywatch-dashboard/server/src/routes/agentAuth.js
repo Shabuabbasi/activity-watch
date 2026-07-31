@@ -14,11 +14,25 @@ import {
   hashRefreshToken,
   refreshExpiresAt,
 } from "../utils/jwt.js";
-import { bindDeviceToUser, deviceToJSON } from "../services/deviceBindingService.js";
+import {
+  assertDeviceBindable,
+  bindDeviceToUser,
+  deviceToJSON,
+} from "../services/deviceBindingService.js";
 import { validate } from "../middleware/validate.js";
 import { requireAuth } from "../middleware/auth.js";
 import { authLimiter } from "../middleware/rateLimit.js";
 import { ApiError } from "../middleware/error.js";
+
+function auditDeviceDenied({ userId, action, req, deviceId, hostname, error }) {
+  if (!(error instanceof ApiError) || error.status !== 409) return;
+  recordAudit({
+    userId,
+    action,
+    req,
+    meta: { deviceId, hostname, reason: error.message },
+  });
+}
 
 export const agentAuthRouter = Router();
 
@@ -107,13 +121,26 @@ agentAuthRouter.post("/login", authLimiter, validate(loginSchema), async (req, r
       throw new ApiError(401, "Invalid email or password");
     }
 
-    const device = await bindDeviceToUser({
-      userId: user._id,
-      deviceId,
-      hostname,
-      os,
-      appVersion,
-    });
+    let device;
+    try {
+      device = await bindDeviceToUser({
+        userId: user._id,
+        deviceId,
+        hostname,
+        os,
+        appVersion,
+      });
+    } catch (error) {
+      auditDeviceDenied({
+        userId: user._id,
+        action: "agent.login.device_denied",
+        req,
+        deviceId,
+        hostname,
+        error,
+      });
+      throw error;
+    }
 
     // One active agent session per device: revoke prior agent sessions for this deviceId.
     await Session.deleteMany({ kind: "agent", deviceId });
@@ -153,6 +180,21 @@ agentAuthRouter.post("/register", authLimiter, validate(signupSchema), async (re
       throw new ApiError(409, "An account with this email already exists. Try signing in.");
     }
 
+    // Strict binding: do not create an account on a machine already owned by someone else.
+    try {
+      await assertDeviceBindable({ deviceId, hostname, requireUnassigned: true });
+    } catch (error) {
+      auditDeviceDenied({
+        userId: null,
+        action: "agent.signup.device_denied",
+        req,
+        deviceId,
+        hostname,
+        error,
+      });
+      throw error;
+    }
+
     const user = await User.create({
       email: normalizedEmail,
       passwordHash: await hashPassword(password),
@@ -175,13 +217,26 @@ agentAuthRouter.post("/register", authLimiter, validate(signupSchema), async (re
       });
     }
 
-    const device = await bindDeviceToUser({
-      userId: user._id,
-      deviceId,
-      hostname,
-      os,
-      appVersion,
-    });
+    let device;
+    try {
+      device = await bindDeviceToUser({
+        userId: user._id,
+        deviceId,
+        hostname,
+        os,
+        appVersion,
+      });
+    } catch (error) {
+      auditDeviceDenied({
+        userId: user._id,
+        action: "agent.signup.device_denied",
+        req,
+        deviceId,
+        hostname,
+        error,
+      });
+      throw error;
+    }
     user.lastLoginAt = new Date();
     await user.save();
 
@@ -214,14 +269,29 @@ agentAuthRouter.post("/refresh", authLimiter, validate(refreshSchema), async (re
       throw new ApiError(401, "Account unavailable");
     }
 
-    const device = await bindDeviceToUser({
-      userId: user._id,
-      deviceId,
-      hostname: hostname || (await Device.findOne({ deviceId }).lean())?.hostname || "unknown",
-      os,
-      appVersion,
-      sessionId: session._id,
-    });
+    const resolvedHostname =
+      hostname || (await Device.findOne({ deviceId }).lean())?.hostname || "unknown";
+    let device;
+    try {
+      device = await bindDeviceToUser({
+        userId: user._id,
+        deviceId,
+        hostname: resolvedHostname,
+        os,
+        appVersion,
+        sessionId: session._id,
+      });
+    } catch (error) {
+      auditDeviceDenied({
+        userId: user._id,
+        action: "agent.refresh.device_denied",
+        req,
+        deviceId,
+        hostname: resolvedHostname,
+        error,
+      });
+      throw error;
+    }
 
     // Rotate: drop old session, issue a new one.
     await Session.deleteOne({ _id: session._id });
@@ -238,6 +308,8 @@ agentAuthRouter.post("/refresh", authLimiter, validate(refreshSchema), async (re
   }
 });
 
+// Clears the agent session/token only. Device assignment (assignedUserId) is sticky
+// until an administrator unassigns or reassigns the machine.
 agentAuthRouter.post("/logout", requireAuth, async (req, res, next) => {
   try {
     await Session.deleteOne({ _id: req.auth.sessionId });
@@ -257,14 +329,27 @@ agentAuthRouter.post("/logout", requireAuth, async (req, res, next) => {
 agentAuthRouter.post("/register-device", requireAuth, validate(registerSchema), async (req, res, next) => {
   try {
     const { deviceId, hostname, os, appVersion } = req.body;
-    const device = await bindDeviceToUser({
-      userId: req.auth.id,
-      deviceId,
-      hostname,
-      os,
-      appVersion,
-      sessionId: req.auth.sessionId,
-    });
+    let device;
+    try {
+      device = await bindDeviceToUser({
+        userId: req.auth.id,
+        deviceId,
+        hostname,
+        os,
+        appVersion,
+        sessionId: req.auth.sessionId,
+      });
+    } catch (error) {
+      auditDeviceDenied({
+        userId: req.auth.id,
+        action: "agent.device.register_denied",
+        req,
+        deviceId,
+        hostname,
+        error,
+      });
+      throw error;
+    }
     recordAudit({
       userId: req.auth.id,
       action: "agent.device.register",

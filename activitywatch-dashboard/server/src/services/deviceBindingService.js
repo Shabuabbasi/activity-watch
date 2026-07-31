@@ -3,6 +3,9 @@ import { Device } from "../models/Device.js";
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { ApiError } from "../middleware/error.js";
 
+export const DEVICE_OWNED_MESSAGE =
+  "This device is already assigned to another employee. Please contact your administrator.";
+
 function deviceToJSON(device) {
   if (!device) return null;
   const doc = typeof device.toObject === "function" ? device.toObject() : device;
@@ -19,7 +22,63 @@ function deviceToJSON(device) {
   };
 }
 
-// Create or update a device and bind it to the authenticated employee.
+/** True when the device has an owner other than userId. */
+export function isAssignedToOther(device, userId) {
+  if (!device?.assignedUserId) return false;
+  if (userId == null) return true;
+  return String(device.assignedUserId) !== String(userId);
+}
+
+function rejectIfOwnedByOther(device, userId) {
+  if (isAssignedToOther(device, userId)) {
+    throw new ApiError(409, DEVICE_OWNED_MESSAGE);
+  }
+}
+
+/**
+ * Fail fast before creating a new account when this machine is already owned.
+ * Register always requires an unbound device (new users never inherit ownership).
+ */
+export async function assertDeviceBindable({ deviceId, hostname, userId = null, requireUnassigned = false }) {
+  if (!deviceId || typeof deviceId !== "string") throw new ApiError(400, "deviceId is required");
+  if (!hostname || typeof hostname !== "string") throw new ApiError(400, "hostname is required");
+
+  const normalizedHostname = hostname.trim();
+  const normalizedDeviceId = deviceId.trim();
+  if (!normalizedHostname || !normalizedDeviceId) {
+    throw new ApiError(400, "deviceId and hostname are required");
+  }
+
+  const byDeviceId = await Device.findOne({ deviceId: normalizedDeviceId });
+  if (byDeviceId) {
+    if (requireUnassigned && byDeviceId.assignedUserId) {
+      throw new ApiError(409, DEVICE_OWNED_MESSAGE);
+    }
+    rejectIfOwnedByOther(byDeviceId, userId);
+
+    if (byDeviceId.hostname !== normalizedHostname) {
+      const conflict = await Device.findOne({ hostname: normalizedHostname });
+      if (conflict && String(conflict._id) !== String(byDeviceId._id)) {
+        if (requireUnassigned && conflict.assignedUserId) {
+          throw new ApiError(409, DEVICE_OWNED_MESSAGE);
+        }
+        rejectIfOwnedByOther(conflict, userId);
+      }
+    }
+    return;
+  }
+
+  const byHostname = await Device.findOne({ hostname: normalizedHostname });
+  if (byHostname) {
+    if (requireUnassigned && byHostname.assignedUserId) {
+      throw new ApiError(409, DEVICE_OWNED_MESSAGE);
+    }
+    rejectIfOwnedByOther(byHostname, userId);
+  }
+}
+
+// Create or update a device and bind it to the authenticated employee when unbound.
+// Once assigned, ownership is sticky: only an admin can unassign/reassign.
 // deviceId is the stable key; hostname is kept unique for AW bucket compatibility.
 export async function bindDeviceToUser({
   userId,
@@ -45,20 +104,10 @@ export async function bindDeviceToUser({
   if (!device) {
     // Prefer claiming an existing hostname row (legacy ingest may have created it).
     // Reinstalls wipe local device-id.txt and mint a new UUID — reclaim the hostname
-    // when it is unbound or already owned by this same employee.
+    // only when it is unbound or already owned by this same employee.
     device = await Device.findOne({ hostname: normalizedHostname });
     if (device) {
-      if (
-        device.deviceId &&
-        device.deviceId !== normalizedDeviceId &&
-        device.assignedUserId &&
-        String(device.assignedUserId) !== String(userId)
-      ) {
-        throw new ApiError(
-          409,
-          `Hostname ${normalizedHostname} is bound to another employee`
-        );
-      }
+      rejectIfOwnedByOther(device, userId);
       device.deviceId = normalizedDeviceId;
     } else {
       device = new Device({
@@ -67,25 +116,33 @@ export async function bindDeviceToUser({
         firstSeen: now,
       });
     }
-  } else if (device.hostname !== normalizedHostname) {
-    // Hostname renamed on the machine: free the new hostname if it is an unbound stub.
-    const conflict = await Device.findOne({ hostname: normalizedHostname });
-    if (conflict && String(conflict._id) !== String(device._id)) {
-      if (conflict.assignedUserId && String(conflict.assignedUserId) !== String(userId)) {
-        throw new ApiError(409, `Hostname ${normalizedHostname} is bound to another employee`);
+  } else {
+    rejectIfOwnedByOther(device, userId);
+
+    if (device.hostname !== normalizedHostname) {
+      // Hostname renamed on the machine: free the new hostname if it is an unbound stub.
+      const conflict = await Device.findOne({ hostname: normalizedHostname });
+      if (conflict && String(conflict._id) !== String(device._id)) {
+        rejectIfOwnedByOther(conflict, userId);
+        // Merge unbound/same-user stub into this device, then remove the stub.
+        await ActivityEvent.updateMany(
+          { hostname: conflict.hostname },
+          { hostname: device.hostname, deviceId: normalizedDeviceId }
+        );
+        await Device.deleteOne({ _id: conflict._id });
       }
-      // Merge unbound/same-user stub into this device, then remove the stub.
-      await ActivityEvent.updateMany(
-        { hostname: conflict.hostname },
-        { hostname: device.hostname, deviceId: normalizedDeviceId }
-      );
-      await Device.deleteOne({ _id: conflict._id });
+      device.hostname = normalizedHostname;
     }
-    device.hostname = normalizedHostname;
   }
 
   const previousUserId = device.assignedUserId ? String(device.assignedUserId) : null;
-  device.assignedUserId = userId;
+
+  // Strict binding: only set ownership when the device has no owner yet.
+  // Never overwrite an existing assignedUserId here (admin assign is the only override).
+  if (!device.assignedUserId) {
+    device.assignedUserId = userId;
+  }
+
   device.os = os || device.os || null;
   device.appVersion = appVersion || device.appVersion || null;
   device.lastLoginAt = now;
@@ -95,19 +152,16 @@ export async function bindDeviceToUser({
 
   await device.save();
 
-  // Attribute unbound (or previously-other-user) events for this hostname to the binder.
-  if (previousUserId !== String(userId)) {
+  // Attribute unbound events for this hostname to the binder (first assign only).
+  if (!previousUserId) {
     await ActivityEvent.updateMany(
-      {
-        hostname: device.hostname,
-        $or: [{ userId: null }, ...(previousUserId ? [{ userId: previousUserId }] : [])],
-      },
+      { hostname: device.hostname, userId: null },
       { userId, deviceId: normalizedDeviceId }
     );
   } else {
     await ActivityEvent.updateMany(
       { hostname: device.hostname, userId: null },
-      { userId, deviceId: normalizedDeviceId }
+      { userId: device.assignedUserId, deviceId: normalizedDeviceId }
     );
   }
 

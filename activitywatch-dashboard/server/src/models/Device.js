@@ -1,8 +1,9 @@
 import mongoose from "mongoose";
 
 // First-class record per device/machine reporting in. Devices are bound to an
-// employee at agent login (deviceId is the stable key). Hostname remains unique for
-// ActivityWatch bucket compatibility and legacy ingest attribution.
+// employee at first agent login (deviceId is the stable key). Ownership is sticky:
+// logout does not unbind; only an admin may unassign/reassign. Hostname remains
+// unique for ActivityWatch bucket compatibility and legacy ingest attribution.
 const deviceSchema = new mongoose.Schema(
   {
     // Persistent client-generated UUID. Sparse so legacy rows can be backfilled.
@@ -21,8 +22,8 @@ const deviceSchema = new mongoose.Schema(
     lastLoginAt: { type: Date, default: null },
     boundSessionId: { type: String, default: null },
 
-    // The employee this machine belongs to. Set automatically on agent login;
-    // admin assign remains as an emergency override.
+    // The employee this machine belongs to. Set once on first successful agent
+    // login/register. Sticky until an admin unassigns or reassigns.
     assignedUserId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

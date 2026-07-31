@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { useApi } from "../../lib/useApi";
 import { useLiveActivityState } from "../../lib/socket";
 import { periodRange } from "../../lib/range";
@@ -22,6 +22,11 @@ interface UserDetail extends User {
 export function EmployeeDetail() {
   const { id } = useParams<{ id: string }>();
   const [period, setPeriod] = useState<Period>("week");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordMessage, setPasswordMessage] = useState("");
+  const [savingPassword, setSavingPassword] = useState(false);
   const range = useMemo(() => periodRange(period), [period]);
 
   const detail = useApi<UserDetail>(() => api.get<UserDetail>(`/api/admin/users/${id}`), [id]);
@@ -48,6 +53,31 @@ export function EmployeeDetail() {
       status: detail.data.status === "active" ? "disabled" : "active",
     });
     detail.reload();
+  }
+
+  async function resetPassword(event: FormEvent) {
+    event.preventDefault();
+    setPasswordError("");
+    setPasswordMessage("");
+    if (newPassword.length < 8) {
+      setPasswordError("Password must be at least 8 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("Passwords do not match.");
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await api.patch(`/api/admin/users/${id}`, { password: newPassword });
+      setPasswordMessage("Password updated. The employee’s sessions were signed out.");
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (err) {
+      setPasswordError(err instanceof ApiError ? err.message : "Could not update password");
+    } finally {
+      setSavingPassword(false);
+    }
   }
 
   const d = dashboard.data;
@@ -120,9 +150,45 @@ export function EmployeeDetail() {
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-xs text-[var(--color-muted)]">No devices assigned. Assign one from the Devices page.</p>
+                    <p className="text-xs text-[var(--color-muted)]">
+                      No devices assigned. Employee login binds a free machine, or assign one from the Devices page.
+                    </p>
                   )}
                 </div>
+                <form onSubmit={resetPassword} className="space-y-2 border-t border-[var(--color-border)] pt-3">
+                  <p className="font-medium">Reset password</p>
+                  <ErrorBanner message={passwordError} />
+                  {passwordMessage ? (
+                    <p className="text-xs text-green-600">{passwordMessage}</p>
+                  ) : (
+                    <p className="text-xs text-[var(--color-muted)]">
+                      Sets a new password and signs the employee out of all sessions.
+                    </p>
+                  )}
+                  <input
+                    className="input"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="New password (min 8)"
+                    minLength={8}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                  />
+                  <input
+                    className="input"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Confirm password"
+                    minLength={8}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                  <button className="btn-primary !px-3 !py-1.5 text-xs" type="submit" disabled={savingPassword}>
+                    {savingPassword ? "Saving…" : "Update password"}
+                  </button>
+                </form>
               </div>
             )
           )}

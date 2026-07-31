@@ -71,7 +71,7 @@ export function AdminDashboard() {
                   <p className="text-center text-sm text-[var(--color-muted)]">
                     {data.unassignedDevices > 0
                       ? `${data.unassignedDevices} device(s) not yet assigned to an employee.`
-                      : "All devices are assigned."}
+                      : "All devices have an assigned employee."}
                   </p>
                 </div>
               </SectionCard>
