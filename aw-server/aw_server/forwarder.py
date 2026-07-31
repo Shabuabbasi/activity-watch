@@ -13,8 +13,9 @@ from aw_core.models import Event
 
 logger = logging.getLogger(__name__)
 
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="backend-forwarder")
-_pending_requests = BoundedSemaphore(value=100)
+_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="backend-forwarder")
+# Sized for short bursts (window + AFK) without dropping under normal office load.
+_pending_requests = BoundedSemaphore(value=500)
 _ssl_context: Optional[ssl.SSLContext] = None
 
 # Written by the Sterlings idle/auth agent after employee login. Optional — legacy
@@ -116,6 +117,15 @@ def send_heartbeat(url: str, bucket_id: str, event: Event) -> None:
     access_token = identity.get("accessToken")
     if isinstance(access_token, str) and access_token:
         headers["Authorization"] = "Bearer {}".format(access_token)
+
+    # Optional shared secret (matches server AGENT_TOKEN / REQUIRE_INGEST_AUTH).
+    agent_token = (
+        os.environ.get("STERLINGS_AGENT_TOKEN")
+        or os.environ.get("AGENT_TOKEN")
+        or ""
+    ).strip()
+    if agent_token:
+        headers["X-Agent-Token"] = agent_token
 
     future = _executor.submit(_post_event, url, payload, headers)
     future.add_done_callback(_release_request_slot)

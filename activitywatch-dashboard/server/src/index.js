@@ -6,6 +6,7 @@ import { createApp } from "./app.js";
 import { initSockets } from "./sockets/index.js";
 import { ensureGlobalConfig } from "./services/configService.js";
 import { startIdleReaper } from "./services/idleReaperService.js";
+import { startEventRetention } from "./services/eventRetentionService.js";
 
 // Application entry point: connect DB, run idempotent migrations, wire sockets,
 // then start listening.
@@ -26,6 +27,9 @@ async function main() {
       batchSize: env.idle.sweepBatchSize,
     });
   }
+
+  // Bounds Mongo growth for mid-size fleets (~100 employees).
+  startEventRetention();
 
   httpServer.listen(env.port, () => {
     // eslint-disable-next-line no-console

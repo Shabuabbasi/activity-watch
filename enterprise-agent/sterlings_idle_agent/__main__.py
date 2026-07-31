@@ -9,6 +9,7 @@ import sys
 from typing import Optional, Sequence
 
 from . import __version__
+from .auth_session import logout
 from .config import (
     DEFAULT_LOG_LEVEL,
     ENV_LOG_LEVEL,
@@ -18,7 +19,8 @@ from .config import (
     normalize_log_level,
     state_dir,
 )
-from .runner import EXIT_FAILURE, AgentRunner
+from .runner import EXIT_FAILURE, EXIT_OK, AgentRunner
+from .session_control import request_logout
 
 logger = logging.getLogger("sterlings_idle_agent")
 
@@ -71,6 +73,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run a single heartbeat cycle and exit, for smoke testing",
     )
+    parser.add_argument(
+        "--logout",
+        action="store_true",
+        help=(
+            "Sign out of Sterlings Works: revoke the session, clear Keychain tokens, "
+            "and ask a running agent to show the login window again"
+        ),
+    )
     parser.add_argument("--config", help="Path to the JSON config file")
     parser.add_argument("--version", action="version", version=__version__)
     return parser
@@ -118,6 +128,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         configure_logging(config.log_level)
 
     logger.debug("Effective configuration: %s", config.redacted())
+
+    if args.logout:
+        # Prefer asking the running agent so it can show Sign In immediately.
+        # If nothing is running, clear credentials locally so the next start prompts.
+        request_logout(config.data_dir, reason="cli")
+        lock_path = config.lock_path
+        agent_running = False
+        try:
+            if lock_path.is_file():
+                # Stale lock is possible; best-effort check via pid file contents.
+                pid_text = lock_path.read_text(encoding="utf-8").strip().splitlines()
+                if pid_text:
+                    os.kill(int(pid_text[0]), 0)
+                    agent_running = True
+        except (OSError, ValueError):
+            agent_running = False
+
+        if agent_running:
+            logger.info(
+                "Sign-out requested. The running agent will clear the session and "
+                "show Sign In shortly."
+            )
+        else:
+            logout(config)
+            logger.info("Signed out. Tokens cleared.")
+        return EXIT_OK
 
     runner = AgentRunner(config)
     if args.once:

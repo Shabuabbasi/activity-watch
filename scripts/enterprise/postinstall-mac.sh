@@ -164,7 +164,51 @@ install_aw_launchagents() {
 }
 
 if [[ -n "${APP:-}" ]]; then
-  # aw-qt starts aw-server + watchers; only install separate LaunchAgents when requested.
+  # Always install a login LaunchAgent that opens ActivityWatch.app so the AW
+  # tray + localhost:5600 stay available after reboot without a manual open.
+  install_aw_qt_login_item() {
+    local app="$1"
+    local tpl_dir
+    local la_dir="${HOME}/Library/LaunchAgents"
+    local log_dir="${HOME}/Library/Logs"
+    local gui_target="gui/$(id -u)"
+    local label="com.sterlingsworks.activitywatch.qt"
+    local out="${la_dir}/${label}.plist"
+
+    if [[ "$SCRIPT_DIR" == */Contents/Resources/enterprise ]]; then
+      tpl_dir="$SCRIPT_DIR"
+    else
+      tpl_dir="$(cd "$SCRIPT_DIR" && pwd)"
+    fi
+
+    local template="${tpl_dir}/com.sterlingsworks.activitywatch.qt.plist"
+    [[ -f "$template" ]] || {
+      echo "WARNING: missing $template — AW will not auto-start at login."
+      return 0
+    }
+
+    mkdir -p "$la_dir" "$log_dir"
+    sed \
+      -e "s|@APP@|${app}|g" \
+      -e "s|@LOG_DIR@|${log_dir}|g" \
+      "$template" > "$out"
+    plutil -lint "$out" >/dev/null
+
+    if launchctl print "${gui_target}/${label}" >/dev/null 2>&1; then
+      launchctl bootout "${gui_target}/${label}" >/dev/null 2>&1 || true
+    fi
+    if ! launchctl bootstrap "$gui_target" "$out" 2>/dev/null; then
+      launchctl unload "$out" >/dev/null 2>&1 || true
+      launchctl load -w "$out" >/dev/null 2>&1 || true
+    fi
+    launchctl enable "${gui_target}/${label}" >/dev/null 2>&1 || true
+    launchctl kickstart -k "${gui_target}/${label}" >/dev/null 2>&1 || true
+    echo "Installed login item: $label (opens ActivityWatch at login)"
+  }
+
+  install_aw_qt_login_item "$APP"
+
+  # Optional: separate watcher LaunchAgents (normally aw-qt starts them).
   if [[ "${INSTALL_AW_LAUNCHAGENTS:-0}" == "1" ]]; then
     install_aw_launchagents "$APP"
   else
@@ -175,16 +219,18 @@ if [[ -n "${APP:-}" ]]; then
       rm -f "${HOME}/Library/LaunchAgents/${label}.plist"
     done
   fi
+
+  echo "==> Opening ActivityWatch.app now"
+  open -a "$APP" 2>/dev/null || open "$APP" 2>/dev/null || true
 fi
 
 echo
 echo "Next steps:"
-echo "  1. Open /Applications/ActivityWatch.app — menu bar icon should appear."
+echo "  1. Confirm the AW menu-bar icon appears (ActivityWatch auto-starts at login)."
 echo "  2. Grant Accessibility (and Screen Recording if prompted) under"
 echo "     System Settings → Privacy & Security."
 echo "  3. On first launch the desktop agent asks the employee to sign in."
-echo "     That login auto-binds this Mac to their account (no admin Devices assign step)."
+echo "     After sign-in the SW menu (Sign out / Open Dashboard) appears."
 echo "  4. Confirm the device appears under Admin → Devices with the employee name."
-echo "  4. Assign the hostname to an employee (required before the popup can resolve)."
 echo "  5. Service logs:"
 echo "       tail -f ~/Library/Logs/sterlings-idle-agent.log"

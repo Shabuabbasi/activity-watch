@@ -13,7 +13,8 @@ const deviceSchema = new mongoose.Schema(
     eventCount: { type: Number, default: 0 },
     totalDuration: { type: Number, default: 0 },
     firstSeen: { type: Date },
-    lastSeen: { type: Date },
+    // Indexed for admin Devices sort and idle-sweeper "recently seen" queries.
+    lastSeen: { type: Date, index: true },
 
     os: { type: String, default: null },
     appVersion: { type: String, default: null },

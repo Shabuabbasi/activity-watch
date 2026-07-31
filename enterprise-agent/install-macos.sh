@@ -123,6 +123,8 @@ build_swift_helper macos_countdown_alert.swift macos-countdown-alert \
   "popup will use osascript fallback"
 build_swift_helper macos_login_window.swift macos-login-window \
   "sign-in will use a plain osascript prompt"
+build_swift_helper macos_status_menu.swift macos-status-menu \
+  "menu-bar Sign out will be unavailable"
 
 # Merge the requested settings into the existing config so a re-install does not
 # silently discard a token or hostname that was set on a previous run.
@@ -189,7 +191,28 @@ else
 fi
 
 if ! launchctl bootstrap "$GUI_TARGET" "$PLIST_PATH" 2>/dev/null; then
-  launchctl load -w "$PLIST_PATH"
+  launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
+  if ! launchctl load -w "$PLIST_PATH" 2>/dev/null; then
+    echo "warning: launchctl could not load ${LABEL}; trying kickstart after enable" >&2
+  fi
+fi
+launchctl enable "${GUI_TARGET}/${LABEL}" >/dev/null 2>&1 || true
+if ! launchctl kickstart -k "${GUI_TARGET}/${LABEL}" 2>/dev/null; then
+  # Fallback: start once in the background if LaunchAgent domain is flaky.
+  (
+    cd "$AGENT_DIR"
+    PYTHONPATH="$AGENT_DIR" PYTHONUNBUFFERED=1 \
+      nohup "$PYTHON_BIN" -m sterlings_idle_agent >>"$LOG_PATH" 2>&1 &
+  ) || true
+  echo "warning: kickstart failed; started agent once in background — log in again after reboot if SW menu is missing" >&2
+fi
+
+# Fail loud if the SW status-menu binary was not shipped in the DMG.
+if [[ ! -x "${AGENT_DIR}/bin/macos-status-menu" ]]; then
+  echo "warning: ${AGENT_DIR}/bin/macos-status-menu missing — SW Sign out menu will not appear" >&2
+  echo "         Reinstall from a DMG built with make-dmg-from-zip.sh (helpers are prebuilt)." >&2
+else
+  echo "Status menu helper: ${AGENT_DIR}/bin/macos-status-menu"
 fi
 
 echo "Installed: $PLIST_PATH"
@@ -200,7 +223,6 @@ echo
 echo "Next steps:"
 echo "  1. Confirm ActivityWatch is running:  curl -s http://localhost:5600/api/0/buckets/"
 echo "  2. Watch the agent start up:          tail -f \"$LOG_PATH\""
-echo "  3. If the log reports HTTP 404, assign this device to an employee under"
-echo "     Admin -> Devices on the dashboard, then wait for the next heartbeat."
+echo "  3. After sign-in, the SW menu bar icon (Sign out / Open Dashboard) should appear."
 echo "  4. Restart the agent after config changes:"
 echo "     launchctl kickstart -k ${GUI_TARGET}/${LABEL}"

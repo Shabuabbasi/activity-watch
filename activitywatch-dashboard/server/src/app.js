@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import mongoose from "mongoose";
 import { env } from "./config/env.js";
 import { globalLimiter } from "./middleware/rateLimit.js";
 import { notFound, errorHandler } from "./middleware/error.js";
@@ -25,9 +26,20 @@ export function createApp() {
   app.use(express.json({ limit: "1mb" }));
   app.use(globalLimiter);
 
-  app.get("/health", (_req, res) => res.json({ ok: true }));
+  app.get("/health", async (_req, res) => {
+    const mongoState = mongoose.connection.readyState;
+    // 1 = connected
+    const mongoOk = mongoState === 1;
+    const body = {
+      ok: mongoOk,
+      mongo: mongoOk ? "up" : "down",
+      mongoReadyState: mongoState,
+      time: new Date().toISOString(),
+    };
+    res.status(mongoOk ? 200 : 503).json(body);
+  });
 
-  // Public ingest seam for the ActivityWatch forwarder (optional Bearer, rate-limited).
+  // Ingest seam for the ActivityWatch forwarder (auth optional unless REQUIRE_INGEST_AUTH).
   app.use("/api", ingestRouter);
 
   // Enterprise API surface.

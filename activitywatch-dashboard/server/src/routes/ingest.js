@@ -4,7 +4,7 @@ import { Device } from "../models/Device.js";
 import { parseBucketId, eventTypeForClient } from "../utils/bucket.js";
 import { emitActivity } from "../sockets/index.js";
 import { ingestLimiter } from "../middleware/rateLimit.js";
-import { optionalBearerAuth } from "../middleware/optionalBearerAuth.js";
+import { ingestAuthChain } from "../middleware/ingestAuth.js";
 
 export const ingestRouter = Router();
 
@@ -13,7 +13,7 @@ export const ingestRouter = Router();
 //   2. Legacy: hostname → Device.assignedUserId
 //   3. else null (unclaimed)
 // Watchers and collection are unchanged; only identity annotation is accepted here.
-ingestRouter.post("/events/ingest", ingestLimiter, optionalBearerAuth, async (req, res, next) => {
+ingestRouter.post("/events/ingest", ingestLimiter, ...ingestAuthChain, async (req, res, next) => {
   try {
     const { source, bucket_id: bucketId, event } = req.body;
     if (!source || !bucketId || !event?.timestamp) {

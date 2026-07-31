@@ -55,6 +55,13 @@ create a tracked account:
 | `AGENT_SIGNUP_CODE=...` | Also requires that company code (adds the field to the form) |
 | `AGENT_SIGNUP_STATUS=disabled` | Creates the account but an admin must enable it under Users |
 
+### Sign out
+After sign-in the agent shows a menu-bar item (**SW**). Use **Sign out** there (or
+ActivityWatch tray → **Sterlings Sign out**, or
+`python3 -m sterlings_idle_agent --logout`) to revoke the session, clear Keychain tokens
+and the forwarder identity file, and show Sign In again. That is the path when the wrong
+person used the Mac or the machine needs a clean handoff.
+
 ## Project layout
 
 ```

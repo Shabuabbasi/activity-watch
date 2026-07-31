@@ -528,6 +528,66 @@ Bind MongoDB to localhost only. Do not expose `27017` on the public firewall.
 
 ---
 
+## 11. Ready for ~100 employees (checklist)
+
+Use this before rolling out to a mid-size company (~100 Macs).
+
+### Server `.env` (production)
+
+```bash
+NODE_ENV=production
+CLIENT_ORIGIN=https://activity.sterlingstech.com
+JWT_SECRET=<openssl rand -hex 32>
+
+# Fleet-safe rate limits (defaults already sized for ~100 behind one NAT)
+RATE_LIMIT_GLOBAL_PER_MIN=1200
+RATE_LIMIT_INGEST_PER_MIN=20000
+RATE_LIMIT_AGENT_PER_MIN=8000
+
+# Keep Mongo growth bounded
+EVENT_RETENTION_DAYS=90
+
+# After all Macs use the login-capable DMG, turn this on:
+# REQUIRE_INGEST_AUTH=true
+# AGENT_TOKEN=<openssl rand -hex 24>   # optional shared secret for ingest/idle
+
+ALLOW_AGENT_SIGNUP=false
+IDLE_REAPER_ENABLED=true
+```
+
+Then:
+
+```bash
+pm2 restart aw-api
+curl -s https://api-activity.sterlingstech.com/health
+# expect: {"ok":true,"mongo":"up",...}
+```
+
+### Mac rollout
+
+1. Distribute the **latest** `dist/ActivityWatch.dmg` only (SSL + SW menu + login auto-start).
+2. Pilot **10–15** Macs for a week.
+3. Roll out in batches of **20–25**.
+4. Each Mac: Setup / postinstall → Accessibility → employee **Sign in** (SW menu appears).
+5. Apple Silicon: install Rosetta if needed.
+
+### Ops expectations for 100
+
+| Item | Guidance |
+| --- | --- |
+| API host | 1–2 vCPU, 2–4 GB RAM + MongoDB Atlas M10+ is enough to start |
+| Health | `/health` must report `mongo: up` |
+| Backups | Enable Atlas continuous backup / snapshots |
+| Support | IT runs Setup script; Gatekeeper `xattr -cr` until notarized |
+
+### Not required for 100 (but needed before ~500)
+
+- Apple notarization / native arm64
+- Redis Socket.io adapter / multi-node API
+- Full MDM silent deploy
+
+---
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -542,6 +602,8 @@ Bind MongoDB to localhost only. Do not expose `27017` on the public firewall.
 | No Activity Check popup ever appears | Is the desktop agent running? `launchctl list \| grep sterlings` and `tail ~/Library/Logs/sterlings-idle-agent.log`. Also check **Idle Settings** — `popupEnabled` may be off. |
 | Agent logs `unknown device hostname` (404) | Employee has not signed in on the desktop agent yet (or tokens expired). Sign in again so the device is auto-bound. |
 | Agent logs `invalid agent token` (401) | Access/refresh token invalid, or legacy `AGENT_TOKEN` in `server/.env` does not match the agent config. |
+| Ingest 401 after enabling REQUIRE_INGEST_AUTH | Macs must be signed in (Bearer via forwarder identity) or send `X-Agent-Token` matching `AGENT_TOKEN`. |
+| Whole office agents get 429 | Ensure you deployed the fleet rate-limit skip; raise `RATE_LIMIT_*_PER_MIN` if needed. |
 | Everyone shows as idle | Thresholds too aggressive, or the meeting/reading lists were emptied — review **Idle Settings**. `idleTimeoutSeconds` must exceed `passiveThresholdSeconds`. |
 | Idle sessions stay `active` forever | The sweeper is off. Check `IDLE_REAPER_ENABLED` and `pm2 logs aw-api` for `Idle sweep failed`. |
 | Offline time counted as idle | It should not be: check that the session has `status: closed_offline` with `endTime` equal to the device's `lastSeen`. |
