@@ -52,7 +52,7 @@ export async function requireAgent(req, _res, next) {
       if (hostname) {
         device = await Device.findOne({ hostname }).lean();
         if (device?.assignedUserId && String(device.assignedUserId) !== String(req.auth.id)) {
-          throw new ApiError(403, "This device is bound to another employee");
+          throw new ApiError(403, "This device is already assigned to another employee. Please contact your administrator.");
         }
       }
       if (!device) {

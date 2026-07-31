@@ -5,6 +5,7 @@ import { User } from "../models/User.js";
 import { Device } from "../models/Device.js";
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { Category } from "../models/Category.js";
+import { Session } from "../models/Session.js";
 import { recordAudit } from "../models/AuditLog.js";
 import { hashPassword } from "../utils/password.js";
 import { resolveRange } from "../utils/time.js";
@@ -20,6 +21,9 @@ import {
   sanitizeEvents,
 } from "../services/summaryService.js";
 import { buildMatch, getRecentEvents } from "../services/activityService.js";
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
 
 export const adminRouter = Router();
 
@@ -108,13 +112,31 @@ adminRouter.patch("/users/:id", validate(updateUserSchema), async (req, res, nex
   try {
     assertObjectId(req.params.id);
     const update = { ...req.body };
+    const passwordReset = Boolean(update.password);
     if (update.password) {
       update.passwordHash = await hashPassword(update.password);
       delete update.password;
     }
     const user = await User.findByIdAndUpdate(req.params.id, update, { returnDocument: "after" });
     if (!user) throw new ApiError(404, "User not found");
-    recordAudit({ userId: req.auth.id, action: "user.update", req, meta: { targetId: user._id, fields: Object.keys(req.body) } });
+
+    // Admin-set password: drop all of this user's sessions (dashboard + agent).
+    if (passwordReset) {
+      await Session.deleteMany({ userId: user._id });
+      recordAudit({
+        userId: req.auth.id,
+        action: "user.password.reset",
+        req,
+        meta: { targetId: user._id },
+      });
+    }
+
+    recordAudit({
+      userId: req.auth.id,
+      action: "user.update",
+      req,
+      meta: { targetId: user._id, fields: Object.keys(req.body) },
+    });
     res.json(user.toSafeJSON());
   } catch (error) {
     next(error);
@@ -185,7 +207,7 @@ adminRouter.get("/devices", async (_req, res, next) => {
   }
 });
 
-// Emergency override only. Normal binding happens via POST /api/agent/login.
+// Admin-only ownership changes. Employee login never reassigns a bound device.
 adminRouter.post("/devices/:hostname/assign", validate(assignSchema), async (req, res, next) => {
   try {
     const { userId } = req.body;
@@ -195,15 +217,26 @@ adminRouter.post("/devices/:hostname/assign", validate(assignSchema), async (req
       if (!user) throw new ApiError(404, "User not found");
     }
 
+    const previous = await Device.findOne({ hostname: req.params.hostname }).lean();
+    if (!previous) throw new ApiError(404, "Device not found");
+
     const device = await Device.findOneAndUpdate(
       { hostname: req.params.hostname },
       { assignedUserId: userId || null },
       { returnDocument: "after" }
     );
-    if (!device) throw new ApiError(404, "Device not found");
 
     await ActivityEvent.updateMany({ hostname: req.params.hostname }, { userId: userId || null });
-    recordAudit({ userId: req.auth.id, action: "device.assign", req, meta: { hostname: req.params.hostname, userId } });
+    recordAudit({
+      userId: req.auth.id,
+      action: userId ? "device.assign" : "device.unassign",
+      req,
+      meta: {
+        hostname: req.params.hostname,
+        userId: userId || null,
+        previousUserId: previous.assignedUserId ? String(previous.assignedUserId) : null,
+      },
+    });
 
     res.json({ ok: true, hostname: device.hostname, assignedUserId: device.assignedUserId });
   } catch (error) {
