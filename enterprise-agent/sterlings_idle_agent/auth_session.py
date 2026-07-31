@@ -20,6 +20,7 @@ from .device_id import load_or_create_device_id
 from .identity import clear_identity, write_identity
 from .login_ui import ACTION_REGISTER, prompt_login
 from .secure_store import clear_tokens, load_tokens, store_tokens
+from .session_control import clear_session_status
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +166,7 @@ def _persist(config: AgentConfig, session: AgentSession, *, remember: bool = Tru
 def _clear(config: AgentConfig) -> None:
     clear_tokens(config.data_dir)
     clear_identity(config.data_dir)
+    clear_session_status(config.data_dir)
 
 
 def fetch_signup_policy(config: AgentConfig) -> Dict[str, bool]:

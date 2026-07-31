@@ -83,6 +83,28 @@ if [[ -f "$ICON" ]]; then
   cp "$ICON" "$APP/Contents/Resources/logo.icns"
 fi
 
+echo "==> Prebuilding Swift menu helpers (required for SW Sign out menu)"
+mkdir -p "$AGENT_SRC/bin"
+if ! command -v swiftc >/dev/null 2>&1; then
+  echo "ERROR: swiftc required to build macos-status-menu / login helpers into the DMG."
+  exit 1
+fi
+for pair in \
+  "macos_countdown_alert.swift:macos-countdown-alert" \
+  "macos_login_window.swift:macos-login-window" \
+  "macos_status_menu.swift:macos-status-menu"; do
+  src="${pair%%:*}"
+  out="${pair##*:}"
+  if [[ ! -f "$AGENT_SRC/$src" ]]; then
+    echo "ERROR: missing $AGENT_SRC/$src"
+    exit 1
+  fi
+  echo "  building $out"
+  swiftc -O -o "$AGENT_SRC/bin/$out" "$AGENT_SRC/$src" \
+    -framework AppKit -framework Foundation
+  chmod +x "$AGENT_SRC/bin/$out"
+done
+
 echo "==> Bundling Activity Check agent into Resources/enterprise-agent"
 mkdir -p "$APP/Contents/Resources/enterprise"
 rsync -a --delete \
@@ -93,7 +115,7 @@ rsync -a --delete \
 chmod +x "$APP/Contents/Resources/enterprise-agent/install-macos.sh" \
   "$APP/Contents/Resources/enterprise-agent/uninstall-macos.sh" \
   "$APP/Contents/Resources/enterprise-agent/run-agent.sh" || true
-for helper in macos-countdown-alert macos-login-window; do
+for helper in macos-countdown-alert macos-login-window macos-status-menu; do
   if [[ -f "$APP/Contents/Resources/enterprise-agent/bin/$helper" ]]; then
     chmod +x "$APP/Contents/Resources/enterprise-agent/bin/$helper"
   fi
@@ -103,7 +125,8 @@ cp "$POSTINSTALL_SRC" "$APP/Contents/Resources/enterprise/postinstall-mac.sh"
 chmod +x "$APP/Contents/Resources/enterprise/postinstall-mac.sh"
 for plist in com.sterlingsworks.activitywatch.server.plist \
   com.sterlingsworks.activitywatch.afk.plist \
-  com.sterlingsworks.activitywatch.window.plist; do
+  com.sterlingsworks.activitywatch.window.plist \
+  com.sterlingsworks.activitywatch.qt.plist; do
   cp "$ROOT/scripts/enterprise/$plist" "$APP/Contents/Resources/enterprise/$plist"
 done
 
@@ -150,7 +173,11 @@ test -d "$APP/Contents/Resources/enterprise-agent/sterlings_idle_agent" \
 test -x "$APP/Contents/Resources/enterprise/postinstall-mac.sh" \
   || { echo "ERROR: bundled postinstall missing"; exit 1; }
 test -x "$APP/Contents/Resources/enterprise-agent/bin/macos-login-window" \
-  || echo "warning: prebuilt login window missing; sign-in falls back to osascript prompts" >&2
+  || { echo "ERROR: bundled macos-login-window missing"; exit 1; }
+test -x "$APP/Contents/Resources/enterprise-agent/bin/macos-status-menu" \
+  || { echo "ERROR: bundled macos-status-menu missing (SW Sign out menu will not appear)"; exit 1; }
+test -f "$APP/Contents/Resources/enterprise/com.sterlingsworks.activitywatch.qt.plist" \
+  || { echo "ERROR: AW login LaunchAgent template missing"; exit 1; }
 test -f "$APP/Contents/Resources/enterprise-agent/assets/sterlings-logo.png" \
   || echo "warning: login window logo missing; a plain mark will be drawn instead" >&2
 

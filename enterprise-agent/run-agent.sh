@@ -18,7 +18,8 @@ export PYTHONUNBUFFERED=1
 # immediately. The DMG ships them prebuilt; this only rebuilds a stale binary.
 if [[ "$(uname -s)" == "Darwin" ]]; then
   for helper in "macos_countdown_alert.swift:macos-countdown-alert" \
-                "macos_login_window.swift:macos-login-window"; do
+                "macos_login_window.swift:macos-login-window" \
+                "macos_status_menu.swift:macos-status-menu"; do
     SWIFT_SOURCE="${AGENT_DIR}/${helper%%:*}"
     SWIFT_HELPER="${AGENT_DIR}/bin/${helper##*:}"
     if [[ -f "$SWIFT_SOURCE" ]] && command -v swiftc >/dev/null 2>&1; then

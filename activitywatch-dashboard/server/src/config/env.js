@@ -8,6 +8,13 @@ function required(name) {
   return value;
 }
 
+function intEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 // Centralised, typed access to configuration. Import this instead of touching
 // process.env directly so misconfiguration fails fast at boot.
 export const env = {
@@ -27,6 +34,25 @@ export const env = {
   // /api/breaks agent call must present it as X-Agent-Token.
   agent: {
     token: process.env.AGENT_TOKEN || "",
+  },
+
+  // When true, POST /api/events/ingest requires a valid employee Bearer token
+  // (from desktop login) or X-Agent-Token matching AGENT_TOKEN.
+  ingest: {
+    requireAuth: process.env.REQUIRE_INGEST_AUTH === "true",
+  },
+
+  // Rate limits sized for ~100 Macs behind one office NAT by default.
+  rateLimit: {
+    globalPerMinute: intEnv("RATE_LIMIT_GLOBAL_PER_MIN", 1200),
+    ingestPerMinute: intEnv("RATE_LIMIT_INGEST_PER_MIN", 20000),
+    agentPerMinute: intEnv("RATE_LIMIT_AGENT_PER_MIN", 8000),
+  },
+
+  // Delete ActivityEvent rows older than N days (0 = disabled).
+  retention: {
+    eventDays: intEnv("EVENT_RETENTION_DAYS", 90),
+    intervalMs: intEnv("EVENT_RETENTION_INTERVAL_MS", 24 * 60 * 60 * 1000),
   },
 
   // "Register" on the desktop login window. Off by default: in an employee
@@ -60,4 +86,11 @@ export const env = {
 
 if (env.jwt.secret === "dev-insecure-change-me" && env.isProduction) {
   throw new Error("JWT_SECRET must be set to a strong secret in production");
+}
+
+if (env.ingest.requireAuth && !env.agent.token && env.isProduction) {
+  // eslint-disable-next-line no-console
+  console.warn(
+    "[config] REQUIRE_INGEST_AUTH=true without AGENT_TOKEN: only signed-in employee Bearer tokens will be accepted for ingest"
+  );
 }

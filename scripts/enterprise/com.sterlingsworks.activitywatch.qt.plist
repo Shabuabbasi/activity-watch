@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Starts ActivityWatch (aw-qt tray) at login so localhost:5600 and the AW
+  menu-bar icon are available without a manual open.
+  @APP@ is substituted by postinstall-mac.sh.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.sterlingsworks.activitywatch.qt</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/open</string>
+		<string>-a</string>
+		<string>@APP@</string>
+		<string>--args</string>
+		<string>--autostarted</string>
+	</array>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+
+	<key>ProcessType</key>
+	<string>Interactive</string>
+
+	<key>ThrottleInterval</key>
+	<integer>60</integer>
+
+	<key>StandardOutPath</key>
+	<string>@LOG_DIR@/activitywatch-qt-launch.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIR@/activitywatch-qt-launch.log</string>
+</dict>
+</plist>

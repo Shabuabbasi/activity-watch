@@ -35,7 +35,7 @@ from .api import (
     EnterpriseApiClient,
     explain_status,
 )
-from .auth_session import ensure_authenticated
+from .auth_session import ensure_authenticated, logout
 from .awatch import AwClient, LocalSignals
 from .config import (
     DEFAULT_HEARTBEAT_SECONDS,
@@ -52,6 +52,8 @@ from .popup import (
     classify_resume_outcome,
     select_backend,
 )
+from .session_control import consume_logout_request, write_session_status
+from .status_menu import StatusMenuController
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +169,7 @@ _DIALOG_FOREGROUND_APPS = frozenset(
     {
         "macos-countdown-alert",
         "macos-login-window",
+        "macos-status-menu",
         "osascript",
         "python",
         "python3",
@@ -210,6 +213,7 @@ class AgentRunner:
         self._popup_missing_cycles = 0
         self._resume = _ResumeOffer()
         self._last_state: Optional[str] = None
+        self._status_menu = StatusMenuController()
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -224,6 +228,52 @@ class AgentRunner:
         logger.info("Received signal %s, shutting down", signum)
         self._shutdown.set()
 
+    def _dashboard_url(self) -> str:
+        try:
+            raw = json.loads(self._config.config_path.read_text(encoding="utf-8"))
+            value = raw.get("dashboardUrl") if isinstance(raw, dict) else None
+            if isinstance(value, str) and value.strip():
+                return value.strip().rstrip("/")
+        except (OSError, ValueError):
+            pass
+        api = self._config.api_url.rstrip("/")
+        if "localhost:4000" in api or "127.0.0.1:4000" in api:
+            return "http://localhost:5173"
+        return ""
+
+    def _apply_session(self, session: Any) -> None:
+        self._api.set_bearer_token(session.access_token)
+        write_session_status(
+            user_name=session.user_name,
+            user_email=session.user_email,
+            employee_id=session.employee_id,
+            device_id=session.device_id,
+            api_base=self._config.api_url,
+            dashboard_url=self._dashboard_url(),
+            data_dir=self._config.data_dir,
+        )
+        self._status_menu.start()
+
+    def _handle_logout_request(self) -> bool:
+        """If Sign out was requested, revoke session and re-prompt. Returns False to stop."""
+        if not consume_logout_request(self._config.data_dir):
+            return True
+        logger.info("Sign out requested; clearing session")
+        self._status_menu.stop()
+        logout(self._config)
+        self._api.set_bearer_token(None)
+        session = ensure_authenticated(self._config, interactive=True)
+        if session is None:
+            logger.error("Sign-in cancelled after logout; agent stopping")
+            self._shutdown.set()
+            return False
+        self._apply_session(session)
+        logger.info(
+            "Signed in again as %s",
+            session.user_email or session.user_name or session.employee_id,
+        )
+        return True
+
     def run(self) -> int:
         """Heartbeat until a shutdown signal arrives."""
         lock = SingleInstanceLock(self._config.lock_path)
@@ -237,7 +287,7 @@ class AgentRunner:
         if session is None:
             lock.release()
             return EXIT_FAILURE
-        self._api.set_bearer_token(session.access_token)
+        self._apply_session(session)
 
         logger.info(
             "Agent starting: api=%s aw=%s dialogs=%s user=%s",
@@ -248,9 +298,21 @@ class AgentRunner:
         )
         try:
             while not self._shutdown.is_set():
+                if not self._handle_logout_request():
+                    break
+                self._status_menu.ensure_running()
                 self._safe_cycle()
-                self._shutdown.wait(self._next_delay())
+                # Poll logout requests about once a second so Sign out feels immediate.
+                remaining = self._next_delay()
+                while remaining > 0 and not self._shutdown.is_set():
+                    if not self._handle_logout_request():
+                        remaining = 0
+                        break
+                    slice_s = min(1.0, remaining)
+                    self._shutdown.wait(slice_s)
+                    remaining -= slice_s
         finally:
+            self._status_menu.stop()
             self._teardown()
             lock.release()
         logger.info("Agent stopped")
@@ -276,13 +338,14 @@ class AgentRunner:
             session = ensure_authenticated(self._config, interactive=True)
             if session is None:
                 return EXIT_FAILURE
-            self._api.set_bearer_token(session.access_token)
+            self._apply_session(session)
             delivered = self._cycle()
             self._await_dialogs()
         except Exception:
             logger.exception("Heartbeat cycle failed")
             return EXIT_FAILURE
         finally:
+            self._status_menu.stop()
             self._teardown()
             if locked:
                 lock.release()
