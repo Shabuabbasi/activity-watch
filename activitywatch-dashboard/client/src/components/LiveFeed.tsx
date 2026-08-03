@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { useActivityFeed } from "../lib/socket";
 import { formatDuration, timeAgo } from "../lib/format";
 import type { ActivityEvent } from "../lib/types";
-import { SectionCard, EmptyState, Badge, Spinner } from "./ui";
+import { SectionCard, EmptyState, Badge } from "./ui";
 import { DomainLink } from "./DomainLink";
 
 function eventLabel(event: ActivityEvent): string {
@@ -18,46 +18,33 @@ export function LiveFeed({
   initial = [],
   showHost = false,
   title = "Live activity",
-  userId,
 }: {
   loadPath?: string;
   initial?: ActivityEvent[];
   showHost?: boolean;
   title?: string;
-  userId?: string;
 }) {
   const [events, setEvents] = useState<ActivityEvent[]>(initial);
-  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!loadPath) return;
     let cancelled = false;
-    setLoading(true);
-    setEvents(initial);
     api
       .get<ActivityEvent[]>(loadPath)
       .then((data) => !cancelled && setEvents(data))
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [loadPath, initial]);
+  }, [loadPath]);
 
   useActivityFeed((event) => {
-    if (userId && event.userId !== userId) return;
     setEvents((current) => [event, ...current.filter((e) => e._id !== event._id)].slice(0, 100));
   });
 
   return (
     <SectionCard title={title} action={<Badge tone="online">live</Badge>}>
-      {loading ? (
-        <div className="py-16 flex justify-center">
-          <Spinner />
-        </div>
-      ) : events.length === 0 ? (
+      {events.length === 0 ? (
         <EmptyState>No activity yet.</EmptyState>
       ) : (
         <ul className="max-h-[420px] divide-y divide-[var(--color-border)] overflow-y-auto">
