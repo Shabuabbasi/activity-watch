@@ -73,7 +73,7 @@ export function LiveFeed({
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--color-muted)]">
-                {showHost && <span className="tag">{event.hostname}</span>}
+                {showHost && <span className="tag">{event.userName || event.hostname}</span>}
                 {event.data?.domain && <DomainLink domain={event.data.domain} />}
                 {event.data?.title && event.data?.app && (
                   <span className="truncate">{event.data.title}</span>

@@ -40,6 +40,7 @@ export interface ActivityEvent {
   client: string;
   hostname: string;
   userId?: string | null;
+  userName?: string | null;
   eventType: string;
   eventTimestamp: string;
   endTimestamp?: string;

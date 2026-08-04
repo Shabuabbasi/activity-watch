@@ -33,6 +33,19 @@ export function sanitizeEvents(events, canViewFullUrls) {
   });
 }
 
+export async function attachUserNamesToEvents(events) {
+  const userIds = [...new Set(events.map((event) => String(event.userId)).filter(Boolean))];
+  if (!userIds.length) return events;
+
+  const users = await User.find({ _id: { $in: userIds } }).select("name").lean();
+  const usersById = new Map(users.map((user) => [String(user._id), user.name]));
+
+  return events.map((event) => ({
+    ...event,
+    userName: event.userId ? usersById.get(String(event.userId)) || null : null,
+  }));
+}
+
 // Project the persisted activity state of an employee's devices. The device that
 // reported most recently is the primary one shown on the dashboard.
 async function buildActivityForUser(userId) {
@@ -136,6 +149,8 @@ export async function buildAdminDashboard({ from, to }) {
     buildActivityView({ state, device: devicesById.get(String(state.deviceId)) || null, config })
   );
 
+  const liveEventsWithNames = await attachUserNamesToEvents(liveEvents);
+
   const activityBreakdown = {};
   for (const view of activityViews) {
     activityBreakdown[view.activityState] = (activityBreakdown[view.activityState] || 0) + 1;
@@ -158,7 +173,7 @@ export async function buildAdminDashboard({ from, to }) {
     topApps,
     topWebsites,
     companyProductivity: productivity.score,
-    liveFeed: sanitizeEvents(liveEvents, false),
+    liveFeed: sanitizeEvents(liveEventsWithNames, false),
     unassignedDevices: devices.filter((d) => !d.assignedUserId).length,
   };
 }

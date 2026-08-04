@@ -2,6 +2,7 @@ import { Server } from "socket.io";
 import { env } from "../config/env.js";
 import { verifyAccessToken } from "../utils/jwt.js";
 import { Session } from "../models/Session.js";
+import { User } from "../models/User.js";
 import { sanitizeEvents } from "../services/summaryService.js";
 
 let io = null;
@@ -36,9 +37,16 @@ export function initSockets(httpServer) {
 }
 
 // Broadcast an ingested event to its owner and to admins (URLs redacted).
-export function emitActivity(eventDoc) {
+export async function emitActivity(eventDoc) {
   if (!io) return;
-  const [safe] = sanitizeEvents([eventDoc], false);
+
+  const eventWithName = { ...eventDoc };
+  if (eventDoc.userId) {
+    const user = await User.findById(eventDoc.userId).select("name").lean();
+    eventWithName.userName = user?.name || null;
+  }
+
+  const [safe] = sanitizeEvents([eventWithName], false);
   io.to("admins").emit("activity-event", safe);
   if (eventDoc.userId) io.to(`user:${eventDoc.userId}`).emit("activity-event", safe);
 }
