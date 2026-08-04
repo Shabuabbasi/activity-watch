@@ -48,7 +48,7 @@ export function LiveFeed({
   }, [loadPath, initialEvents]);
 
   useActivityFeed((event) => {
-    if (userId && event.userId !== userId) return;
+    if (userId && String(event.userId) !== userId) return;
     setEvents((current) => [event, ...current.filter((e) => e._id !== event._id)].slice(0, 100));
   });
 
