@@ -1,5 +1,8 @@
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000";
+const API_URL = import.meta.env.VITE_API_URL || "";
 const TOKEN_KEY = "sw_token";
+
+const baseUrl = () => new URL(API_URL || window.location.origin);
+export const apiUrl = API_URL || window.location.origin;
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -30,7 +33,7 @@ interface RequestOptions {
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = "GET", body, query } = options;
-  const url = new URL(`${API_URL}${path}`);
+  const url = new URL(path, baseUrl());
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
@@ -69,7 +72,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 
 // Download a binary response (report exports) and trigger a browser save.
 export async function download(path: string, query: Record<string, string | number | undefined>) {
-  const url = new URL(`${API_URL}${path}`);
+  const url = new URL(path, baseUrl());
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
   }
@@ -99,5 +102,5 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body }),
   put: <T>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body }),
-  apiUrl: API_URL,
+  apiUrl,
 };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { useActivityFeed } from "../lib/socket";
 import { formatDuration, timeAgo } from "../lib/format";
@@ -15,7 +15,7 @@ function eventLabel(event: ActivityEvent): string {
 
 export function LiveFeed({
   loadPath,
-  initial = [],
+  initial,
   showHost = false,
   title = "Live activity",
   userId,
@@ -26,14 +26,15 @@ export function LiveFeed({
   title?: string;
   userId?: string;
 }) {
-  const [events, setEvents] = useState<ActivityEvent[]>(initial);
+  const initialEvents = useMemo(() => initial ?? [], [initial]);
+  const [events, setEvents] = useState<ActivityEvent[]>(initialEvents);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!loadPath) return;
     let cancelled = false;
     setLoading(true);
-    setEvents(initial);
+    setEvents(initialEvents);
     api
       .get<ActivityEvent[]>(loadPath)
       .then((data) => !cancelled && setEvents(data))
@@ -44,7 +45,7 @@ export function LiveFeed({
     return () => {
       cancelled = true;
     };
-  }, [loadPath, initial]);
+  }, [loadPath, initialEvents]);
 
   useActivityFeed((event) => {
     if (userId && event.userId !== userId) return;
