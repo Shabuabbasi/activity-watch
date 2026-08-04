@@ -19,6 +19,7 @@ import {
   buildEmployeeRoster,
   isOnline,
   sanitizeEvents,
+  attachUserNamesToEvents,
 } from "../services/summaryService.js";
 import { buildMatch, getRecentEvents } from "../services/activityService.js";
 import { createRequire } from 'module';
@@ -168,7 +169,8 @@ adminRouter.get("/users/:id/activity", validate(rangeSchema, "query"), async (re
     assertObjectId(req.params.id);
     const { from, to } = resolveRange(req.validatedQuery);
     const events = await getRecentEvents(buildMatch({ userId: req.params.id, from, to }), 200);
-    res.json(sanitizeEvents(events, false));
+    const eventsWithNames = await attachUserNamesToEvents(events);
+    res.json(sanitizeEvents(eventsWithNames, false));
   } catch (error) {
     next(error);
   }
