@@ -40,7 +40,7 @@ export function initSockets(httpServer) {
 export async function emitActivity(eventDoc) {
   if (!io) return;
 
-  const eventWithName = { ...eventDoc };
+  const eventWithName = { ...eventDoc, userId: eventDoc.userId ? String(eventDoc.userId) : null };
   if (eventDoc.userId) {
     const user = await User.findById(eventDoc.userId).select("name").lean();
     eventWithName.userName = user?.name || null;
