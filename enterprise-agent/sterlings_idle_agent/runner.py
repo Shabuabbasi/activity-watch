@@ -35,7 +35,7 @@ from .api import (
     EnterpriseApiClient,
     explain_status,
 )
-from .auth_session import ensure_authenticated, logout
+from .auth_session import AgentSession, ensure_authenticated, logout
 from .awatch import AwClient, LocalSignals
 from .config import (
     DEFAULT_HEARTBEAT_SECONDS,
@@ -214,6 +214,8 @@ class AgentRunner:
         self._resume = _ResumeOffer()
         self._last_state: Optional[str] = None
         self._status_menu = StatusMenuController()
+        self._session: Optional[AgentSession] = None
+        self._reauth_attempted = False
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -243,6 +245,8 @@ class AgentRunner:
 
     def _apply_session(self, session: Any) -> None:
         self._api.set_bearer_token(session.access_token)
+        self._session = session
+        self._reauth_attempted = False
         write_session_status(
             user_name=session.user_name,
             user_email=session.user_email,
@@ -270,6 +274,30 @@ class AgentRunner:
         self._apply_session(session)
         logger.info(
             "Signed in again as %s",
+            session.user_email or session.user_name or session.employee_id,
+        )
+        return True
+
+    def _handle_auth_failure(self, exc: ApiError, hostname: str) -> bool:
+        if self._reauth_attempted:
+            return False
+        self._reauth_attempted = True
+        if self._shutdown.is_set():
+            return False
+
+        hint = explain_status(exc.status, hostname)
+        logger.warning(
+            "Heartbeat failed with %s; attempting re-authentication",
+            hint or str(exc),
+        )
+        session = ensure_authenticated(self._config, interactive=True)
+        if session is None:
+            logger.error("Re-authentication cancelled; stopping agent")
+            self._shutdown.set()
+            return False
+        self._apply_session(session)
+        logger.info(
+            "Re-authenticated as %s",
             session.user_email or session.user_name or session.employee_id,
         )
         return True
@@ -393,6 +421,9 @@ class AgentRunner:
                 foreground=foreground,
             )
         except ApiError as exc:
+            if exc.status in {401, 403, 404} and not self._reauth_attempted:
+                if self._handle_auth_failure(exc, hostname):
+                    return False
             delay = self._heartbeat_backoff.failed()
             hint = explain_status(exc.status, hostname)
             logger.warning(
@@ -405,6 +436,7 @@ class AgentRunner:
             return False
 
         self._heartbeat_backoff.succeeded()
+        self._reauth_attempted = False
         self._log_view(view, signals)
         self._apply_view(view, hostname, signals)
         return True

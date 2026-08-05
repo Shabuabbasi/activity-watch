@@ -42,7 +42,13 @@ def write_identity(
         "apiBase": api_base.rstrip("/"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload), encoding="utf-8")
+    body = json.dumps(payload)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(body, encoding="utf-8")
+    try:
+        os.replace(str(temp), str(path))
+    except OSError:
+        path.write_text(body, encoding="utf-8")
     try:
         os.chmod(path, 0o600)
     except OSError:
