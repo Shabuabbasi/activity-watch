@@ -321,6 +321,10 @@ def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Op
                 data_dir=config.data_dir,
             )
             return session
+        logger.warning(
+            "Cached token is valid but identity metadata is incomplete; forcing login"
+        )
+        _clear(config)
 
     if refresh:
         try:

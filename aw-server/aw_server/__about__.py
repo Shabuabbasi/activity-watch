@@ -16,7 +16,7 @@ projectpath = srcpath.parent
 bundlepath = projectpath.parent  # the ActivityWatch bundle repo, in some circumstances
 
 # This line set by script when run (metaprogramming)
-__version__ = "v0.14.0.dev+d3a69d1"
+__version__ = "v0.14.0.dev+e5121c1"
 
 
 def get_rev():
