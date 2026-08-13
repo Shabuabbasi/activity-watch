@@ -21,13 +21,11 @@ export function LiveFeed({
   initial,
   showHost = false,
   title = "Live activity",
-  userId,
 }: {
   loadPath?: string;
   initial?: ActivityEvent[];
   showHost?: boolean;
   title?: string;
-  userId?: string;
 }) {
   const initialEvents = useMemo(() => initial ?? [], [initial]);
   const [events, setEvents] = useState<ActivityEvent[]>(initialEvents);
@@ -41,10 +39,7 @@ export function LiveFeed({
     api
       .get<ActivityEvent[]>(loadPath)
       .then((data) => !cancelled && setEvents(data))
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };

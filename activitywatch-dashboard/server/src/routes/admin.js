@@ -23,6 +23,9 @@ import {
 } from "../services/summaryService.js";
 import { findActiveSessionsByDeviceIds, findActiveAgentSession } from "../services/agentSessionService.js";
 import { buildMatch, getRecentEvents } from "../services/activityService.js";
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
 
 export const adminRouter = Router();
 

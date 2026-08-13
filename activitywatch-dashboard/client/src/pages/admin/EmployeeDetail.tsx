@@ -308,7 +308,7 @@ export function EmployeeDetail() {
         )
       )}
 
-      <LiveFeed userId={id} loadPath={`/api/admin/users/${id}/activity`} showHost title="Recent activity" />
+      <LiveFeed loadPath={`/api/admin/users/${id}/activity`} showHost title="Recent activity" />
     </div>
   );
 }
