@@ -5,7 +5,18 @@ import { useLiveActivityState } from "../lib/socket";
 import { formatDuration } from "../lib/format";
 import type { EmployeeDashboard } from "../lib/types";
 import type { Period } from "../lib/types";
-import { PageHeader, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner } from "../components/ui";
+import {
+  PageHeader,
+  SectionCard,
+  BarList,
+  ProductivityRing,
+  ErrorBanner,
+  StatCardsSkeleton,
+  BarListSkeleton,
+  ChartSkeleton,
+  ProductivityRingSkeleton,
+  Skeleton,
+} from "../components/ui";
 import { RangePicker } from "../components/RangePicker";
 import { TimelineChart } from "../components/TimelineChart";
 import { DomainLink } from "../components/DomainLink";
@@ -13,10 +24,41 @@ import { LiveFeed } from "../components/LiveFeed";
 import { ActivityStatus, BreakActions, BreakBanner } from "../components/ActivityStatus";
 import { AttendanceBreakdown, AttendanceStatCards } from "../components/AttendanceCards";
 
+function DashboardPeriodSkeleton() {
+  return (
+    <div className="flex flex-col gap-5">
+      <StatCardsSkeleton count={4} />
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        <SectionCard title="Activity timeline">
+          <ChartSkeleton />
+        </SectionCard>
+        <SectionCard title="How your time is counted">
+          <div className="space-y-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-4 w-full" />
+            ))}
+          </div>
+        </SectionCard>
+        <SectionCard title="Productivity">
+          <ProductivityRingSkeleton />
+        </SectionCard>
+      </div>
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <SectionCard title="Top applications">
+          <BarListSkeleton />
+        </SectionCard>
+        <SectionCard title="Top websites">
+          <BarListSkeleton />
+        </SectionCard>
+      </div>
+    </div>
+  );
+}
+
 export function Dashboard() {
   const [period, setPeriod] = useState<Period>("day");
   const { data, loading, error, reload } = useApi<EmployeeDashboard>(
-    () => api.get<EmployeeDashboard>("/api/me/dashboard", { period }),
+    (signal) => api.get<EmployeeDashboard>("/api/me/dashboard", { period }, signal),
     [period]
   );
 
@@ -28,9 +70,9 @@ export function Dashboard() {
         <RangePicker value={period} onChange={setPeriod} />
       </PageHeader>
 
-      <ErrorBanner message={error} />
+      <ErrorBanner message={error} onRetry={reload} />
       {loading && !data ? (
-        <Spinner />
+        <DashboardPeriodSkeleton />
       ) : (
         data && (
           <div className="flex flex-col gap-5">
@@ -42,43 +84,49 @@ export function Dashboard() {
               </ActivityStatus>
             </SectionCard>
 
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-              <AttendanceStatCards data={data} />
-            </div>
-
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-              <SectionCard title="Activity timeline">
-                <TimelineChart data={data.timeline.hours} />
-              </SectionCard>
-              <SectionCard title="How your time is counted">
-                <AttendanceBreakdown data={data} />
-              </SectionCard>
-              <SectionCard title="Productivity">
-                <div className="flex flex-col items-center gap-4">
-                  <ProductivityRing score={data.productivityScore} />
-                  <div className="w-full space-y-2 text-sm">
-                    <Breakdown label="Productive" seconds={data.productivityBreakdown.productive} color="#22c55e" />
-                    <Breakdown label="Neutral" seconds={data.productivityBreakdown.neutral} color="#f59e0b" />
-                    <Breakdown label="Distracting" seconds={data.productivityBreakdown.distracting} color="#ef4444" />
-                  </div>
+            {loading ? (
+              <DashboardPeriodSkeleton />
+            ) : (
+              <div className="flex flex-col gap-5">
+                <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                  <AttendanceStatCards data={data} />
                 </div>
-              </SectionCard>
-            </div>
 
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-              <SectionCard title="Top applications">
-                <BarList items={data.topApps.map((a) => ({ label: a.app, seconds: a.seconds }))} />
-              </SectionCard>
-              <SectionCard title="Top websites">
-                <BarList
-                  items={data.topWebsites.map((w) => ({
-                    label: w.domain,
-                    sublabel: <DomainLink domain={w.domain} />,
-                    seconds: w.seconds,
-                  }))}
-                />
-              </SectionCard>
-            </div>
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+                  <SectionCard title="Activity timeline">
+                    <TimelineChart data={data.timeline.hours} />
+                  </SectionCard>
+                  <SectionCard title="How your time is counted">
+                    <AttendanceBreakdown data={data} />
+                  </SectionCard>
+                  <SectionCard title="Productivity">
+                    <div className="flex flex-col items-center gap-4">
+                      <ProductivityRing score={data.productivityScore} />
+                      <div className="w-full space-y-2 text-sm">
+                        <Breakdown label="Productive" seconds={data.productivityBreakdown.productive} color="#22c55e" />
+                        <Breakdown label="Neutral" seconds={data.productivityBreakdown.neutral} color="#f59e0b" />
+                        <Breakdown label="Distracting" seconds={data.productivityBreakdown.distracting} color="#ef4444" />
+                      </div>
+                    </div>
+                  </SectionCard>
+                </div>
+
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                  <SectionCard title="Top applications">
+                    <BarList items={data.topApps.map((a) => ({ label: a.app, seconds: a.seconds }))} />
+                  </SectionCard>
+                  <SectionCard title="Top websites">
+                    <BarList
+                      items={data.topWebsites.map((w) => ({
+                        label: w.domain,
+                        sublabel: <DomainLink domain={w.domain} />,
+                        seconds: w.seconds,
+                      }))}
+                    />
+                  </SectionCard>
+                </div>
+              </div>
+            )}
 
             <LiveFeed loadPath="/api/me/activity" />
           </div>

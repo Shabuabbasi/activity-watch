@@ -38,7 +38,14 @@ async function authenticateBearer(req) {
   if (!user || user.status !== "active") throw new ApiError(401, "Account unavailable");
 
   Session.updateOne({ _id: session._id }, { lastUsedAt: new Date() }).catch(() => {});
-  return { id: String(user._id), role: user.role, sessionId: session._id, user };
+  return {
+    id: String(user._id),
+    role: user.role,
+    sessionId: session._id,
+    user,
+    deviceId: session.deviceId || null,
+    kind: session.kind,
+  };
 }
 
 export async function requireAgent(req, _res, next) {
@@ -48,17 +55,16 @@ export async function requireAgent(req, _res, next) {
     if ((req.headers.authorization || "").startsWith("Bearer ")) {
       req.auth = await authenticateBearer(req);
 
-      let device = null;
-      if (hostname) {
-        device = await Device.findOne({ hostname }).lean();
-        if (device?.assignedUserId && String(device.assignedUserId) !== String(req.auth.id)) {
-          throw new ApiError(403, "This device is already assigned to another employee. Please contact your administrator.");
-        }
+      if (!req.auth.deviceId) {
+        throw new ApiError(403, "No device is associated with this session");
       }
-      if (!device) {
-        device = await Device.findOne({ assignedUserId: req.auth.id }).sort({ lastSeen: -1 }).lean();
+
+      const device = await Device.findOne({ deviceId: req.auth.deviceId }).lean();
+      if (!device) throw new ApiError(404, "No device is bound to this session");
+
+      if (hostname && device.hostname !== hostname) {
+        throw new ApiError(403, "Device hostname does not match this session");
       }
-      if (!device) throw new ApiError(404, "No device is bound to this employee yet");
 
       req.agent = { device, hostname: device.hostname, userId: req.auth.id };
       return next();

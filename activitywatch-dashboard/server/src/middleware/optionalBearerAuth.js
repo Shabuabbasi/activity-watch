@@ -24,7 +24,14 @@ export async function optionalBearerAuth(req, _res, next) {
     if (!user || user.status !== "active") return next();
 
     Session.updateOne({ _id: session._id }, { lastUsedAt: new Date() }).catch(() => {});
-    req.auth = { id: String(user._id), role: user.role, sessionId: session._id, user };
+    req.auth = {
+      id: String(user._id),
+      role: user.role,
+      sessionId: session._id,
+      user,
+      deviceId: session.deviceId || null,
+      kind: session.kind,
+    };
     next();
   } catch (error) {
     next(error);

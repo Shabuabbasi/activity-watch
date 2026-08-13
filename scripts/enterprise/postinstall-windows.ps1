@@ -15,14 +15,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$DefaultBackendUrl = "http://208.110.71.151/api/events/ingest"
-
+if (-not $BackendUrl -and $env:BACKEND_URL) {
+    $BackendUrl = $env:BACKEND_URL
+}
 if (-not $BackendUrl) {
-    if ($env:BACKEND_URL) {
-        $BackendUrl = $env:BACKEND_URL
-    } else {
-        $BackendUrl = $DefaultBackendUrl
-    }
+    throw "BackendUrl is required. Pass -BackendUrl `"https://your-domain.example.com/api/events/ingest`" or set `$env:BACKEND_URL. There is no default endpoint."
 }
 if (-not $AgentToken -and $env:AGENT_TOKEN) {
     $AgentToken = $env:AGENT_TOKEN

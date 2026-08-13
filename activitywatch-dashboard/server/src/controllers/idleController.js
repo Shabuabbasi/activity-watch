@@ -28,6 +28,7 @@ export async function reportState(req, res, next) {
     const { lastInputAt, idleSeconds, foreground, agentVersion } = req.body;
     const view = await idleService.reportAgentState({
       hostname: req.agent.hostname,
+      userId: req.agent.userId || null,
       lastInputAt,
       idleSeconds,
       foreground,
@@ -43,6 +44,7 @@ export async function continueWorking(req, res, next) {
   try {
     const result = await idleService.continueWorking({
       hostname: req.agent.hostname,
+      userId: req.agent.userId || null,
       nonce: req.body.nonce,
     });
     res.json({ ok: true, ignored: result.ignored, state: result.view });
@@ -55,6 +57,7 @@ export async function confirmIdle(req, res, next) {
   try {
     const result = await idleService.confirmIdle({
       hostname: req.agent.hostname,
+      userId: req.agent.userId || null,
       nonce: req.body.nonce,
     });
     res.json({ ok: true, ignored: result.ignored, state: result.view });

@@ -5,96 +5,90 @@ import { parseBucketId, eventTypeForClient } from "../utils/bucket.js";
 import { emitActivity } from "../sockets/index.js";
 import { ingestLimiter } from "../middleware/rateLimit.js";
 import { ingestAuthChain } from "../middleware/ingestAuth.js";
+import { validate } from "../middleware/validate.js";
+import { ingestEventSchema } from "../validation/ingestSchema.js";
+import { ApiError } from "../middleware/error.js";
 
 export const ingestRouter = Router();
 
-// Receives forwarded ActivityWatch heartbeats. Attribution priority:
-//   1. Valid Bearer token (employee login) → userId from token
-//   2. Legacy: hostname → Device.assignedUserId
-//   3. else null (unclaimed)
-// Watchers and collection are unchanged; only identity annotation is accepted here.
-ingestRouter.post("/events/ingest", ingestLimiter, ...ingestAuthChain, async (req, res, next) => {
-  try {
-    const { source, bucket_id: bucketId, event } = req.body;
-    if (!source || !bucketId || !event?.timestamp) {
-      return res.status(400).json({ error: "Expected source, bucket_id, and event.timestamp" });
+// Receives forwarded ActivityWatch heartbeats. Attribution:
+//   Valid employee Bearer (desktop login) → userId from token/session.
+// Without a signed-in employee, ingest is rejected — no unclaimed (userId: null) rows.
+ingestRouter.post(
+  "/events/ingest",
+  ingestLimiter,
+  ...ingestAuthChain,
+  validate(ingestEventSchema),
+  async (req, res, next) => {
+    try {
+      if (!req.auth?.id) {
+        throw new ApiError(401, "Employee login required to ingest activity");
+      }
+
+      const { source, bucket_id: bucketId, event } = req.body;
+
+      const { client, hostname } = parseBucketId(bucketId);
+      const start = new Date(event.timestamp);
+      const duration = event.duration;
+
+      const bodyDeviceId = req.body.deviceId || null;
+      const bodySessionId = req.body.sessionId || null;
+
+      let device = null;
+      if (bodyDeviceId) {
+        device = await Device.findOne({ deviceId: bodyDeviceId })
+          .select("deviceId hostname")
+          .lean();
+      }
+      if (!device) {
+        device = await Device.findOne({ hostname }).select("deviceId hostname").lean();
+      }
+
+      const userId = req.auth.id;
+      const sessionId = req.auth.sessionId || bodySessionId || null;
+      const deviceId = bodyDeviceId || device?.deviceId || null;
+
+      if (bodyDeviceId && req.auth.deviceId && bodyDeviceId !== req.auth.deviceId) {
+        throw new ApiError(403, "Device ID does not match this session");
+      }
+
+      const doc = {
+        source,
+        bucketId,
+        client,
+        hostname,
+        userId,
+        deviceId,
+        sessionId,
+        eventType: eventTypeForClient(client),
+        eventTimestamp: start,
+        endTimestamp: new Date(start.getTime() + duration * 1000),
+        duration,
+        data: event.data || {},
+      };
+
+      const result = await ActivityEvent.findOneAndUpdate(
+        { bucketId, eventTimestamp: start },
+        doc,
+        { upsert: true, returnDocument: "after", includeResultMetadata: true, setDefaultsOnInsert: true }
+      );
+      const stored = result.value;
+      const isNewEvent = !result.lastErrorObject?.updatedExisting;
+
+      const deviceUpdate = {
+        $set: { lastSeen: start },
+        $min: { firstSeen: start },
+        $addToSet: { clients: client },
+        ...(isNewEvent ? { $inc: { eventCount: 1, totalDuration: duration } } : {}),
+      };
+      if (deviceId) deviceUpdate.$set.deviceId = deviceId;
+
+      await Device.updateOne({ hostname }, deviceUpdate, { upsert: true });
+
+      emitActivity(stored.toObject());
+      res.status(201).json({ id: stored.id });
+    } catch (error) {
+      next(error);
     }
-
-    const { client, hostname } = parseBucketId(bucketId);
-    const start = new Date(event.timestamp);
-    const duration = Number(event.duration) || 0;
-
-    const bodyDeviceId =
-      typeof req.body.deviceId === "string" && req.body.deviceId.trim()
-        ? req.body.deviceId.trim()
-        : null;
-    const bodySessionId =
-      typeof req.body.sessionId === "string" && req.body.sessionId.trim()
-        ? req.body.sessionId.trim()
-        : null;
-
-    let device = null;
-    if (bodyDeviceId) {
-      device = await Device.findOne({ deviceId: bodyDeviceId })
-        .select("assignedUserId deviceId hostname")
-        .lean();
-    }
-    if (!device) {
-      device = await Device.findOne({ hostname }).select("assignedUserId deviceId hostname").lean();
-    }
-
-    let userId = null;
-    let sessionId = null;
-    const deviceId = bodyDeviceId || device?.deviceId || null;
-
-    if (req.auth?.id) {
-      userId = req.auth.id;
-      sessionId = bodySessionId || req.auth.sessionId || null;
-    } else {
-      userId = device?.assignedUserId || null;
-      sessionId = bodySessionId || null;
-    }
-
-    const doc = {
-      source,
-      bucketId,
-      client,
-      hostname,
-      userId,
-      deviceId,
-      sessionId,
-      eventType: eventTypeForClient(client),
-      eventTimestamp: start,
-      endTimestamp: new Date(start.getTime() + duration * 1000),
-      duration,
-      data: event.data || {},
-    };
-
-    const result = await ActivityEvent.findOneAndUpdate(
-      { bucketId, eventTimestamp: start },
-      doc,
-      { upsert: true, returnDocument: "after", includeResultMetadata: true, setDefaultsOnInsert: true }
-    );
-    const stored = result.value;
-    const isNewEvent = !result.lastErrorObject?.updatedExisting;
-
-    const deviceUpdate = {
-      $set: { lastSeen: start },
-      $min: { firstSeen: start },
-      $addToSet: { clients: client },
-      ...(isNewEvent ? { $inc: { eventCount: 1, totalDuration: duration } } : {}),
-    };
-    if (deviceId) deviceUpdate.$set.deviceId = deviceId;
-    // Only stamp assignedUserId from a verified Bearer login when the device has none yet.
-    if (req.auth?.id && !device?.assignedUserId) {
-      deviceUpdate.$set.assignedUserId = req.auth.id;
-    }
-
-    await Device.updateOne({ hostname }, deviceUpdate, { upsert: true });
-
-    emitActivity(stored.toObject());
-    res.status(201).json({ id: stored.id });
-  } catch (error) {
-    next(error);
   }
-});
+);

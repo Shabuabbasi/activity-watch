@@ -1,8 +1,12 @@
-"""macOS menu-bar status item: signed-in user + Sign out.
+"""macOS menu-bar status item: signed-in user + Sign out, or Sign in when not.
 
-Runs as a short-lived Swift helper (same pattern as the login window). The helper
-watches session-status.json and writes a logout-request when the user chooses
-Sign out; the agent loop handles the rest.
+Runs as a Swift helper (same pattern as the login window), started unconditionally
+as soon as the agent starts -- whether or not an employee is signed in yet, so
+there is always some way to interact with the agent. The helper watches
+session-status.json and writes a logout-request when the user chooses Sign out,
+a signin-request when the user chooses Sign in while unauthenticated, or a
+quit-request after confirming Quit Sterlings Agent when allowUserQuit is true;
+the agent loop consumes any of them.
 """
 
 from __future__ import annotations

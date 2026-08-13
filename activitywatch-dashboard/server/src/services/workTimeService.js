@@ -1,4 +1,9 @@
-import { getAfkIntervals, getForegroundIntervals } from "./activityService.js";
+import {
+  getAfkIntervals,
+  getForegroundIntervals,
+  getAfkIntervalsForUsers,
+  getForegroundIntervalsForUsers,
+} from "./activityService.js";
 import { isMeeting } from "./meetingDetectionService.js";
 import { isReading } from "./readingDetectionService.js";
 import * as intervals from "../utils/intervals.js";
@@ -99,4 +104,45 @@ export async function getWorkCredit(match, config) {
     graceSeconds: config.idleTimeoutSeconds,
     readingCapSeconds: config.passiveWorkMaxSeconds,
   });
+}
+
+// Batched getWorkCredit for company-wide attendance: two queries (AFK status +
+// foreground windows, each grouped by userId) for the whole employee list
+// instead of two queries per employee. creditWork itself is untouched — same
+// policy, same math, just fed pre-grouped data instead of running once per
+// employee behind an await inside a loop.
+export async function getWorkCreditForUsers(userIds, { from, to } = {}, config) {
+  const result = new Map();
+  if (!userIds.length) return result;
+
+  const [afkByUser, foregroundByUser] = await Promise.all([
+    getAfkIntervalsForUsers(userIds, { from, to }),
+    getForegroundIntervalsForUsers(userIds, { from, to }),
+  ]);
+
+  for (const userId of userIds) {
+    const key = String(userId);
+    const { active = [], afk = [] } = afkByUser.get(key) || {};
+    const foreground = foregroundByUser.get(key) || [];
+
+    const meeting = [];
+    const reading = [];
+    for (const window of foreground) {
+      if (isMeeting(window, config)) meeting.push(window);
+      else if (isReading(window, config)) reading.push(window);
+    }
+
+    result.set(
+      key,
+      creditWork({
+        active,
+        afk,
+        meeting,
+        reading,
+        graceSeconds: config.idleTimeoutSeconds,
+        readingCapSeconds: config.passiveWorkMaxSeconds,
+      })
+    );
+  }
+  return result;
 }

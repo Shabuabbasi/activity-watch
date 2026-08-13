@@ -1,60 +1,80 @@
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
-import { initials } from "../lib/format";
+import { useTheme } from "../lib/theme";
+import { Icon, type IconName } from "./icons";
+import { Avatar } from "./ui";
 import logo from "../public/sterlings-logo.png";
 
 interface NavItem {
   to: string;
   label: string;
-  icon: string;
+  icon: IconName;
   end?: boolean;
 }
 
-const EMPLOYEE_NAV: NavItem[] = [
-  { to: "/", label: "Dashboard", icon: "grid", end: true },
-  { to: "/activity", label: "Idle & Attendance", icon: "pulse" },
-  { to: "/applications", label: "Applications", icon: "apps" },
-  { to: "/websites", label: "Websites", icon: "globe" },
-  { to: "/reports", label: "Reports", icon: "report" },
-  { to: "/profile", label: "Profile", icon: "user" },
-  { to: "/settings", label: "Settings", icon: "cog" },
-];
-
-const ADMIN_NAV: NavItem[] = [
-  { to: "/admin", label: "Company", icon: "grid", end: true },
-  { to: "/admin/employees", label: "Employees", icon: "users" },
-  { to: "/admin/devices", label: "Devices", icon: "device" },
-  { to: "/admin/idle-settings", label: "Idle policy", icon: "clock" },
-  { to: "/reports", label: "Reports", icon: "report" },
-  { to: "/profile", label: "Profile", icon: "user" },
-  { to: "/settings", label: "Settings", icon: "cog" },
-];
-
-const ICONS: Record<string, string> = {
-  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
-  apps: "M4 6h16M4 12h16M4 18h10",
-  globe: "M12 2a10 10 0 100 20 10 10 0 000-20zM2 12h20M12 2a15 15 0 010 20M12 2a15 15 0 000 20",
-  report: "M7 3h7l5 5v13H7zM14 3v5h5M9 13h6M9 17h6",
-  user: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 20a8 8 0 0116 0",
-  cog: "M12 15a3 3 0 100-6 3 3 0 000 6zM19 12a7 7 0 00-.1-1l2-1.5-2-3.5-2.4 1a7 7 0 00-1.7-1L14 2h-4l-.8 2.5a7 7 0 00-1.7 1l-2.4-1-2 3.5L3.1 11a7 7 0 000 2l-2 1.5 2 3.5 2.4-1a7 7 0 001.7 1L10 22h4l.8-2.5a7 7 0 001.7-1l2.4 1 2-3.5-2-1.5a7 7 0 00.1-1z",
-  users: "M9 12a4 4 0 100-8 4 4 0 000 8zM1 21a7 7 0 0114 0M17 11a3 3 0 100-6M17 8a7 7 0 016 6",
-  device: "M4 5h16v10H4zM2 19h20M9 15v4M15 15v4",
-  pulse: "M3 12h3.5l2.5 6 3.5-14 2.5 8h6",
-  clock: "M12 21a9 9 0 100-18 9 9 0 000 18zM12 7.5V12l3 2",
-};
-
-function Icon({ name }: { name: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-5 w-5 shrink-0">
-      <path d={ICONS[name]} strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+interface NavGroup {
+  title: string;
+  items: NavItem[];
 }
+
+const EMPLOYEE_NAV: NavGroup[] = [
+  { title: "Overview", items: [{ to: "/", label: "Dashboard", icon: "grid", end: true }] },
+  {
+    title: "Activity",
+    items: [
+      { to: "/activity", label: "Idle & Attendance", icon: "pulse" },
+      { to: "/applications", label: "Applications", icon: "apps" },
+      { to: "/websites", label: "Websites", icon: "globe" },
+    ],
+  },
+  { title: "Workspace", items: [{ to: "/reports", label: "Reports", icon: "report" }] },
+];
+
+const ADMIN_NAV: NavGroup[] = [
+  { title: "Overview", items: [{ to: "/admin", label: "Company", icon: "grid", end: true }] },
+  {
+    title: "Team",
+    items: [
+      { to: "/admin/employees", label: "Employees", icon: "users" },
+      { to: "/admin/devices", label: "Devices", icon: "device" },
+    ],
+  },
+  { title: "Policies", items: [{ to: "/admin/idle-settings", label: "Idle policy", icon: "clock" }] },
+  { title: "Workspace", items: [{ to: "/reports", label: "Reports", icon: "report" }] },
+];
+
+const SIDEBAR_COLLAPSE_KEY = "sw_sidebar_collapsed";
 
 export function Layout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const { theme, toggleTheme } = useTheme();
   const nav = user?.role === "admin" ? ADMIN_NAV : EMPLOYEE_NAV;
+
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_COLLAPSE_KEY, collapsed ? "1" : "0");
+  }, [collapsed]);
+
+  useEffect(() => {
+    function onClickOutside(event: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onClickOutside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onClickOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   async function handleLogout() {
     await logout();
@@ -62,67 +82,166 @@ export function Layout() {
   }
 
   return (
-    <div className="relative min-h-screen bg-[var(--color-bg)]">
-      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="absolute -left-24 top-0 h-72 w-72 rounded-full bg-[var(--color-brand)]/10 blur-3xl" />
-        <div className="absolute -right-24 bottom-0 h-72 w-72 rounded-full bg-[var(--color-brand-2)]/10 blur-3xl" />
-      </div>
+    <div className="min-h-screen bg-[var(--color-bg)]">
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-gray-900/50 lg:hidden"
+          onClick={() => setMobileOpen(false)}
+          aria-hidden
+        />
+      )}
 
-      <div className="relative grid min-h-screen grid-cols-1 md:grid-cols-[260px_1fr]">
-        <aside className="glass-panel flex flex-col gap-1 border-b p-4 md:sticky md:top-0 md:h-screen md:border-b-0 md:border-r">
-          <div className="mb-6 flex items-center gap-3">
-            <img src={logo} alt="Sterlings Works" className="h-10 w-10 shrink-0 rounded-xl object-contain" />
-            <div>
-              <h1 className="text-base font-bold leading-tight">
-                Sterlings <span className="gradient-text">Watcher</span>
-              </h1>
-              <p className="text-xs text-[var(--color-muted)]">
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen flex-col border-r border-[var(--color-border)] bg-[var(--color-panel)] transition-all duration-200
+          ${collapsed ? "lg:w-[84px]" : "lg:w-[264px]"} w-[264px]
+          ${mobileOpen ? "translate-x-0" : "-translate-x-full"} lg:translate-x-0`}
+      >
+        <div className="flex h-16 shrink-0 items-center gap-3 border-b border-[var(--color-border)] px-4">
+          <img src={logo} alt="Sterlings Works" className="h-9 w-9 shrink-0 rounded-lg object-contain" />
+          {!collapsed && (
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold leading-tight">Sterlings Works</h1>
+              <p className="truncate text-xs text-[var(--color-muted)]">
                 {user?.role === "admin" ? "Company monitoring" : "My activity"}
               </p>
             </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="ml-auto rounded-md p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] lg:hidden"
+            aria-label="Close sidebar"
+          >
+            <Icon name="close" className="h-5 w-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4">
+          {nav.map((group) => (
+            <div key={group.title} className="mb-5">
+              {!collapsed && (
+                <p className="mb-2 px-3 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                  {group.title}
+                </p>
+              )}
+              <ul className="flex flex-col gap-1">
+                {group.items.map((item) => (
+                  <li key={item.to}>
+                    <NavLink
+                      to={item.to}
+                      end={item.end}
+                      title={collapsed ? item.label : undefined}
+                      onClick={() => setMobileOpen(false)}
+                      className={({ isActive }) =>
+                        `flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                          collapsed ? "justify-center" : ""
+                        } ${
+                          isActive
+                            ? "bg-brand-50 text-brand-600 dark:bg-brand-500/15 dark:text-brand-400"
+                            : "text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-[var(--color-ink)]"
+                        }`
+                      }
+                    >
+                      <Icon name={item.icon} />
+                      {!collapsed && <span className="truncate">{item.label}</span>}
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+
+        <div className="border-t border-[var(--color-border)] p-3">
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            className="hidden w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] lg:flex"
+          >
+            <Icon name="chevronsLeft" className={`h-4 w-4 transition ${collapsed ? "rotate-180" : ""}`} />
+            {!collapsed && "Collapse"}
+          </button>
+        </div>
+      </aside>
+
+      <div className={`transition-all duration-200 ${collapsed ? "lg:pl-[84px]" : "lg:pl-[264px]"}`}>
+        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-panel)]/90 px-4 backdrop-blur sm:px-6">
+          <button
+            type="button"
+            onClick={() => setMobileOpen(true)}
+            className="rounded-md p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] lg:hidden"
+            aria-label="Open sidebar"
+          >
+            <Icon name="menu" />
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium text-[var(--color-muted)]">
+              {user?.role === "admin" ? "Admin workspace" : "Employee workspace"}
+            </p>
           </div>
 
-          <nav className="flex flex-col gap-1">
-            {nav.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition ${
-                    isActive
-                      ? "bg-gradient-to-r from-[var(--color-brand)]/10 to-[var(--color-brand-2)]/10 text-[var(--color-brand)] shadow-sm"
-                      : "text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-[var(--color-ink)]"
-                  }`
-                }
-              >
-                <Icon name={item.icon} />
-                {item.label}
-              </NavLink>
-            ))}
-          </nav>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="rounded-lg p-2 text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-[var(--color-ink)]"
+            aria-label="Toggle dark mode"
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            <Icon name={theme === "dark" ? "sun" : "moon"} />
+          </button>
 
-          <div className="mt-auto flex items-center gap-3 rounded-xl border border-[var(--color-border)] bg-white/70 p-3 shadow-sm">
-            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[var(--color-brand)] to-[var(--color-brand-2)] text-sm font-semibold text-white">
-              {initials(user?.name)}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{user?.name}</p>
-              <p className="truncate text-xs text-[var(--color-muted)] capitalize">{user?.role}</p>
-            </div>
+          <div className="relative" ref={menuRef}>
             <button
-              onClick={handleLogout}
-              title="Log out"
-              className="rounded-md p-1.5 text-[var(--color-muted)] hover:bg-[var(--color-panel-2)] hover:text-red-500"
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[var(--color-panel-2)]"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-5 w-5">
-                <path d="M16 17l5-5-5-5M21 12H9M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Avatar name={user?.name} size="sm" />
+              <span className="hidden text-left sm:block">
+                <span className="block text-sm font-medium leading-tight">{user?.name}</span>
+                <span className="block text-xs capitalize leading-tight text-[var(--color-muted)]">
+                  {user?.role}
+                </span>
+              </span>
+              <Icon name="chevronDown" className="hidden h-4 w-4 sm:block" />
             </button>
-          </div>
-        </aside>
 
-        <main className="min-w-0 p-5 md:p-8">
+            {menuOpen && (
+              <div className="absolute right-0 z-40 mt-2 w-52 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel)] p-1.5 shadow-theme-lg">
+                <NavLink
+                  to="/profile"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-[var(--color-ink)] hover:bg-[var(--color-panel-2)]"
+                >
+                  <Icon name="user" className="h-4 w-4" />
+                  Profile
+                </NavLink>
+                <NavLink
+                  to="/settings"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-[var(--color-ink)] hover:bg-[var(--color-panel-2)]"
+                >
+                  <Icon name="cog" className="h-4 w-4" />
+                  Settings
+                </NavLink>
+                <div className="my-1 border-t border-[var(--color-border)]" />
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-error-600 hover:bg-error-50 dark:text-error-400 dark:hover:bg-error-500/10"
+                >
+                  <Icon name="logout" className="h-4 w-4" />
+                  Log out
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+
+        <main className="min-w-0 p-4 sm:p-6 lg:p-8">
           <Outlet />
         </main>
       </div>

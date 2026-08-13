@@ -18,6 +18,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from time import monotonic
 from types import FrameType
@@ -35,7 +36,15 @@ from .api import (
     EnterpriseApiClient,
     explain_status,
 )
-from .auth_session import AgentSession, ensure_authenticated, logout
+from .auth_session import (
+    AgentSession,
+    AuthOutcome,
+    AuthOutcomeKind,
+    fetch_agent_client_config,
+    interactive_login,
+    logout,
+    try_silent_session,
+)
 from .awatch import AwClient, LocalSignals
 from .config import (
     DEFAULT_HEARTBEAT_SECONDS,
@@ -52,7 +61,16 @@ from .popup import (
     classify_resume_outcome,
     select_backend,
 )
-from .session_control import consume_logout_request, write_session_status
+from .launch_agent import bootout_launch_agent
+from .session_control import (
+    clear_decline_state,
+    consume_logout_request,
+    consume_quit_request,
+    consume_signin_request,
+    declined_recently,
+    record_decline,
+    write_session_status,
+)
 from .status_menu import StatusMenuController
 
 logger = logging.getLogger(__name__)
@@ -79,6 +97,27 @@ DIALOG_POLL_SECONDS = 2.0
 DIALOG_AWAIT_GRACE_SECONDS = 30.0
 
 _SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+# Reasons that trigger authentication on their own (no explicit human action).
+# These respect the decline cooldown; "status-menu-signin" (an explicit click)
+# never does.
+_AUTOMATIC_REAUTH_REASONS = frozenset({"startup", "heartbeat-auth-failure"})
+
+
+class AuthPhase(Enum):
+    """Where the agent stands with respect to having an employee session.
+
+    `DECLINED` is the key addition: it is a resident, non-fatal state entered
+    when the employee explicitly closes the Sign In window. The agent keeps
+    running (no exit, no launchd restart) and simply waits for a manual
+    "Sign in" from the status menu, or an automatic re-prompt once any decline
+    cooldown has elapsed.
+    """
+
+    UNAUTHENTICATED = "unauthenticated"
+    AUTHENTICATING = "authenticating"
+    AUTHENTICATED = "authenticated"
+    DECLINED = "declined"
 
 
 class AlreadyRunning(Exception):
@@ -187,6 +226,58 @@ class _ResumeOffer:
     worker: Optional[DialogWorker] = None
 
 
+class _ReauthWorker:
+    """Runs authentication (silent cached-token check, then the Sign In window
+    if that is not enough, including any retries within it) on a background
+    thread, mirroring popup.DialogWorker, so a login prompt -- whether at
+    startup or mid-session -- never blocks the heartbeat loop.
+
+    There is no `cancel()`: the underlying login window (login_ui.py) runs as
+    a subprocess with its own timeout and no cancellation hook, same as
+    before this was moved off the main thread. The thread itself is a daemon,
+    so process shutdown is never blocked by it either way.
+    """
+
+    def __init__(self, config: AgentConfig) -> None:
+        self._config = config
+        self._outcome: Optional[AuthOutcome] = None
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._run, name="agent-reauth", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            session = try_silent_session(self._config)
+            if session is not None:
+                outcome = AuthOutcome(kind=AuthOutcomeKind.SESSION, session=session)
+            else:
+                outcome = interactive_login(self._config)
+        except Exception:  # a login window must never take down the heartbeat loop
+            logger.exception("Authentication failed unexpectedly")
+            outcome = AuthOutcome(kind=AuthOutcomeKind.UNAVAILABLE)
+        with self._lock:
+            self._outcome = outcome
+
+    def is_running(self) -> bool:
+        return self._thread.is_alive()
+
+    def outcome(self) -> Optional[AuthOutcome]:
+        with self._lock:
+            return self._outcome
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+
+
+@dataclass
+class _ReauthState:
+    worker: Optional[_ReauthWorker] = None
+    reason: str = ""
+
+
 class AgentRunner:
     def __init__(self, config: AgentConfig, *, dialogs_enabled: bool = True) -> None:
         self._config = config
@@ -215,7 +306,11 @@ class AgentRunner:
         self._last_state: Optional[str] = None
         self._status_menu = StatusMenuController()
         self._session: Optional[AgentSession] = None
+        self._auth_phase = AuthPhase.UNAUTHENTICATED
         self._reauth_attempted = False
+        self._reauth = _ReauthState()
+        self._allow_user_quit = False
+        self._quit_requested = False
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -246,64 +341,184 @@ class AgentRunner:
     def _apply_session(self, session: Any) -> None:
         self._api.set_bearer_token(session.access_token)
         self._session = session
+        self._auth_phase = AuthPhase.AUTHENTICATED
         self._reauth_attempted = False
-        write_session_status(
-            user_name=session.user_name,
-            user_email=session.user_email,
-            employee_id=session.employee_id,
-            device_id=session.device_id,
-            api_base=self._config.api_url,
-            dashboard_url=self._dashboard_url(),
-            data_dir=self._config.data_dir,
-        )
+        # A successful sign-in clears any pending decline cooldown, so the next
+        # decline (if any) starts counting fresh.
+        clear_decline_state(self._config.data_dir)
+        self._write_menu_status(signed_in=True)
         self._status_menu.start()
 
+    def _write_menu_status(self, *, signed_in: bool) -> None:
+        session = self._session
+        write_session_status(
+            signed_in=signed_in,
+            user_name=session.user_name if session else "",
+            user_email=session.user_email if session else "",
+            employee_id=session.employee_id if session else "",
+            device_id=session.device_id if session else "",
+            api_base=self._config.api_url,
+            dashboard_url=self._dashboard_url(),
+            allow_user_quit=self._allow_user_quit,
+            data_dir=self._config.data_dir,
+        )
+
+    def _sync_menu_policy_from_server(self) -> None:
+        policy = fetch_agent_client_config(self._config)
+        self._allow_user_quit = bool(policy.get("allowUserQuit"))
+
     def _handle_logout_request(self) -> bool:
-        """If Sign out was requested, revoke session and re-prompt. Returns False to stop."""
+        """If Sign out was requested, revoke the session and open a fresh sign-in
+        window in the background, so the heartbeat loop keeps running instead of
+        freezing behind the login prompt. The status menu is left running; it
+        picks up the cleared session-status.json on its own and switches itself
+        to the "not signed in" / Sign in state."""
         if not consume_logout_request(self._config.data_dir):
             return True
+        if self._reauth_in_progress():
+            # A sign-in window is already open (from an earlier request); do not
+            # tear down the session again underneath it or open a second window.
+            return True
         logger.info("Sign out requested; clearing session")
-        self._status_menu.stop()
         logout(self._config)
         self._api.set_bearer_token(None)
-        session = ensure_authenticated(self._config, interactive=True)
-        if session is None:
-            logger.error("Sign-in cancelled after logout; agent stopping")
-            self._shutdown.set()
-            return False
-        self._apply_session(session)
-        logger.info(
-            "Signed in again as %s",
-            session.user_email or session.user_name or session.employee_id,
-        )
+        self._session = None
+        self._auth_phase = AuthPhase.UNAUTHENTICATED
+        self._start_reauth(reason="sign-out")
         return True
 
-    def _handle_auth_failure(self, exc: ApiError, hostname: str) -> bool:
-        if self._reauth_attempted:
-            return False
-        self._reauth_attempted = True
-        if self._shutdown.is_set():
-            return False
+    def _handle_signin_request(self) -> bool:
+        """If the employee clicked "Sign in" on the status menu, open the
+        interactive window on demand. Manual, so it always bypasses the decline
+        cooldown -- the whole point of the menu action is to let the employee
+        override "not now" whenever they are ready."""
+        if not consume_signin_request(self._config.data_dir):
+            return True
+        if self._session is not None:
+            # Already signed in by the time this was processed; nothing to do.
+            return True
+        if self._reauth_in_progress():
+            return True
+        self._start_reauth(reason="status-menu-signin")
+        return True
 
+    def _handle_quit_request(self) -> bool:
+        """If Quit was requested, sign out and stop the agent. Returns False to
+        break the main loop."""
+        if not consume_quit_request(self._config.data_dir):
+            return True
+        if not self._allow_user_quit:
+            logger.warning("Quit requested but allowUserQuit is false; ignoring")
+            return True
+
+        logger.info("Quit requested; signing out and stopping agent")
+        token = self._session.access_token if self._session is not None else None
+        logout(self._config, token)
+        self._api.set_bearer_token(None)
+        self._session = None
+        self._auth_phase = AuthPhase.UNAUTHENTICATED
+        self._quit_requested = True
+        self._shutdown.set()
+        return False
+
+    def _reauth_in_progress(self) -> bool:
+        worker = self._reauth.worker
+        return worker is not None and worker.is_running()
+
+    def _start_reauth(self, *, reason: str) -> None:
+        """Start authentication (silent check, then the sign-in window if
+        needed) on a background thread. A no-op if one is already running, so
+        a login window is never duplicated.
+
+        Automatic triggers (`_AUTOMATIC_REAUTH_REASONS`) respect a decline
+        cooldown so a recently-dismissed employee is not immediately re-nagged
+        by, say, a reboot; an explicit "Sign in" click always goes through.
+        """
+        if self._reauth_in_progress():
+            return
+        if reason in _AUTOMATIC_REAUTH_REASONS and declined_recently(
+            self._config.reauth_decline_cooldown_seconds, self._config.data_dir
+        ):
+            logger.debug(
+                "Skipping automatic authentication (%s); employee declined recently", reason
+            )
+            return
+        self._reauth_attempted = True
+        self._auth_phase = AuthPhase.AUTHENTICATING
+        logger.info("Starting authentication (%s)", reason)
+        worker = _ReauthWorker(self._config)
+        self._reauth.worker = worker
+        self._reauth.reason = reason
+        worker.start()
+
+    def _reap_reauth(self) -> None:
+        """Pick up a finished background authentication attempt.
+
+        A session applies it; an explicit employee cancellation moves the
+        agent to the resident `DECLINED` state (no shutdown, no exit -- the
+        popup must never reappear on its own after a deliberate "not now");
+        only a genuine "no login UI available" outcome still escalates, since
+        that represents a broken installation rather than a choice.
+        """
+        worker = self._reauth.worker
+        if worker is None or worker.is_running():
+            return
+        self._reauth.worker = None
+        outcome = worker.outcome()
+        reason = self._reauth.reason
+
+        if outcome is None or outcome.unavailable:
+            logger.error(
+                "No login UI could be presented (%s); this device cannot authenticate "
+                "until the installation is repaired",
+                reason,
+            )
+            self._shutdown.set()
+            return
+
+        if outcome.cancelled:
+            logger.info(
+                "Employee dismissed the sign-in window (%s); staying signed out and "
+                "waiting for a manual Sign in from the menu bar",
+                reason,
+            )
+            self._api.set_bearer_token(None)
+            self._session = None
+            self._auth_phase = AuthPhase.DECLINED
+            record_decline(self._config.data_dir)
+            return
+
+        assert outcome.session is not None
+        self._apply_session(outcome.session)
+        logger.info(
+            "Signed in as %s (%s)",
+            outcome.session.user_email or outcome.session.user_name or outcome.session.employee_id,
+            reason,
+        )
+
+    def _handle_auth_failure(self, exc: ApiError, hostname: str) -> None:
+        """A heartbeat was rejected as unauthenticated; open the sign-in window in
+        the background rather than blocking this cycle (and every cycle after it)
+        on a human."""
         hint = explain_status(exc.status, hostname)
         logger.warning(
-            "Heartbeat failed with %s; attempting re-authentication",
+            "Heartbeat failed with %s; opening interactive re-authentication",
             hint or str(exc),
         )
-        session = ensure_authenticated(self._config, interactive=True)
-        if session is None:
-            logger.error("Re-authentication cancelled; stopping agent")
-            self._shutdown.set()
-            return False
-        self._apply_session(session)
-        logger.info(
-            "Re-authenticated as %s",
-            session.user_email or session.user_name or session.employee_id,
-        )
-        return True
+        self._start_reauth(reason="heartbeat-auth-failure")
 
     def run(self) -> int:
-        """Heartbeat until a shutdown signal arrives."""
+        """Heartbeat until a shutdown signal arrives.
+
+        Authentication is never a precondition for starting: the agent comes
+        up resident with the status menu visible immediately, and kicks off a
+        background sign-in attempt (silent cached-token check first, the Sign
+        In window only if that is not enough). If the employee closes that
+        window, the agent stays running in the `DECLINED` state -- it does not
+        exit, so launchd's `KeepAlive` never sees a reason to restart it and
+        re-show the popup. Only a genuine crash or an environment that cannot
+        show any login UI at all still ends the process.
+        """
         lock = SingleInstanceLock(self._config.lock_path)
         try:
             lock.acquire()
@@ -311,29 +526,38 @@ class AgentRunner:
             logger.error("Refusing to start: %s", exc)
             return EXIT_ALREADY_RUNNING
 
-        session = ensure_authenticated(self._config, interactive=True)
-        if session is None:
-            lock.release()
-            return EXIT_FAILURE
-        self._apply_session(session)
+        self._status_menu.start()
+        self._sync_menu_policy_from_server()
+        self._write_menu_status(signed_in=False)
+        self._start_reauth(reason="startup")
 
         logger.info(
-            "Agent starting: api=%s aw=%s dialogs=%s user=%s",
+            "Agent starting: api=%s aw=%s dialogs=%s",
             self._config.api_url,
             self._config.aw_url,
             self._backend.name if self._backend else "disabled",
-            session.user_email or session.employee_id,
         )
         try:
             while not self._shutdown.is_set():
+                if not self._handle_quit_request():
+                    break
                 if not self._handle_logout_request():
+                    break
+                if not self._handle_signin_request():
                     break
                 self._status_menu.ensure_running()
                 self._safe_cycle()
-                # Poll logout requests about once a second so Sign out feels immediate.
+                # Poll logout/sign-in requests about once a second so both feel
+                # immediate even while otherwise idle between heartbeats.
                 remaining = self._next_delay()
                 while remaining > 0 and not self._shutdown.is_set():
+                    if not self._handle_quit_request():
+                        remaining = 0
+                        break
                     if not self._handle_logout_request():
+                        remaining = 0
+                        break
+                    if not self._handle_signin_request():
                         remaining = 0
                         break
                     slice_s = min(1.0, remaining)
@@ -343,6 +567,8 @@ class AgentRunner:
             self._status_menu.stop()
             self._teardown()
             lock.release()
+            if self._quit_requested:
+                bootout_launch_agent()
         logger.info("Agent stopped")
         return EXIT_OK
 
@@ -363,7 +589,18 @@ class AgentRunner:
             locked = False
 
         try:
-            session = ensure_authenticated(self._config, interactive=True)
+            # `--once` is an explicit foreground/smoke-test invocation, not the
+            # LaunchAgent's daily path, so it stays synchronous by design. It
+            # reuses the same silent-check/interactive split as run(): try
+            # cached tokens first, then the Sign In window if that's not enough.
+            session = try_silent_session(self._config)
+            if session is None:
+                outcome = interactive_login(self._config)
+                if outcome.cancelled:
+                    logger.error("Sign-in cancelled; cannot report a heartbeat without a session")
+                elif outcome.unavailable:
+                    logger.error("No login UI is available on this machine")
+                session = outcome.session
             if session is None:
                 return EXIT_FAILURE
             self._apply_session(session)
@@ -384,6 +621,10 @@ class AgentRunner:
             if worker is not None and worker.is_running():
                 worker.cancel()
                 worker.join(timeout=5.0)
+        if self._reauth.worker is not None and self._reauth.worker.is_running():
+            # Give a fast shutdown a brief moment to avoid stray output after exit;
+            # the thread is a daemon, so it cannot block process exit either way.
+            self._reauth.worker.join(timeout=1.0)
 
     # -- the loop -------------------------------------------------------------
 
@@ -396,12 +637,28 @@ class AgentRunner:
     def _cycle(self) -> bool:
         """Run one heartbeat. Returns True when the API accepted the report."""
         self._reap_dialogs()
+        self._reap_reauth()
+
+        if self._session is None:
+            # Never authenticated yet, explicitly declined, or between a
+            # sign-out and a fresh sign-in: there is no employee to attribute
+            # activity to, so skip reporting (and even the local snapshot)
+            # entirely rather than heartbeat with no bearer token. Dialogs
+            # above are still serviced in case any were already in flight.
+            return False
+
         self._api.flush()
 
         signals = self._aw.snapshot()
         hostname = self._resolve_hostname(signals)
         if hostname is None:
             logger.error("No hostname could be determined; skipping this heartbeat")
+            return False
+
+        if self._reauth_in_progress():
+            # A sign-in window is already open for a previous failure; local
+            # signals/dialogs above still get serviced every cycle, but sending
+            # again with a token we know is invalid would just add noise.
             return False
 
         if not self._heartbeat_backoff.ready():
@@ -422,8 +679,8 @@ class AgentRunner:
             )
         except ApiError as exc:
             if exc.status in {401, 403, 404} and not self._reauth_attempted:
-                if self._handle_auth_failure(exc, hostname):
-                    return False
+                self._handle_auth_failure(exc, hostname)
+                return False
             delay = self._heartbeat_backoff.failed()
             hint = explain_status(exc.status, hostname)
             logger.warning(
@@ -489,8 +746,19 @@ class AgentRunner:
 
     def _apply_view(self, view: Dict[str, Any], hostname: str, signals: LocalSignals) -> None:
         self._update_heartbeat_interval(view)
+        self._update_menu_policy_from_view(view)
         self._handle_popup(view, hostname, signals)
         self._handle_break(view, hostname)
+
+    def _update_menu_policy_from_view(self, view: Dict[str, Any]) -> None:
+        policy = view.get("policy")
+        if not isinstance(policy, dict) or "allowUserQuit" not in policy:
+            return
+        allow = bool(policy.get("allowUserQuit"))
+        if allow == self._allow_user_quit:
+            return
+        self._allow_user_quit = allow
+        self._write_menu_status(signed_in=self._session is not None)
 
     def _update_heartbeat_interval(self, view: Dict[str, Any]) -> None:
         if self._config.interval is not None:
@@ -648,6 +916,13 @@ class AgentRunner:
         )
         self._resolve_nonce(self._popup.nonce)
         self._popup.worker.cancel()
+        # Wait for the dying dialog to actually close before dropping our only
+        # reference to it (same as the nonce-change path above) — otherwise a
+        # popup for a *new* nonce can start while the old OS dialog window is
+        # still on screen (a brief double-dialog flash), and a "Continue" click
+        # landing on the dying dialog in that window has no worker left to
+        # report it to.
+        self._popup.worker.join(timeout=5.0)
         self._popup = None
         self._popup_missing_cycles = 0
 

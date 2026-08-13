@@ -6,7 +6,8 @@ import { useLiveActivityState } from "../../lib/socket";
 import { periodRange } from "../../lib/range";
 import { formatClock } from "../../lib/format";
 import type { EmployeeDashboard, Period, User, DeviceRow } from "../../lib/types";
-import { PageHeader, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner, Badge } from "../../components/ui";
+import { PageHeader, SectionCard, BarList, ProductivityRing, Spinner, ErrorBanner, Badge, Avatar, StatCardsSkeleton, BarListSkeleton, ProductivityRingSkeleton, Skeleton, TableSkeleton } from "../../components/ui";
+import { Icon } from "../../components/icons";
 import { RangePicker } from "../../components/RangePicker";
 import { DomainLink } from "../../components/DomainLink";
 import { LiveFeed } from "../../components/LiveFeed";
@@ -21,38 +22,58 @@ interface UserDetail extends User {
 
 export function EmployeeDetail() {
   const { id } = useParams<{ id: string }>();
-  const [period, setPeriod] = useState<Period>("week");
+  const [period, setPeriod] = useState<Period>("day");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [passwordMessage, setPasswordMessage] = useState("");
   const [savingPassword, setSavingPassword] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [actionBusy, setActionBusy] = useState<"status" | "fullUrls" | null>(null);
   const range = useMemo(() => periodRange(period), [period]);
 
-  const detail = useApi<UserDetail>(() => api.get<UserDetail>(`/api/admin/users/${id}`), [id]);
+  const detail = useApi<UserDetail>((signal) => api.get<UserDetail>(`/api/admin/users/${id}`, undefined, signal), [id]);
   const dashboard = useApi<EmployeeDashboard>(
-    () => {
+    (signal) => {
       const hostname = detail.data?.devices?.[0]?.hostname;
-      return api.get<EmployeeDashboard>(`/api/admin/users/${id}/dashboard`, { period, hostname });
+      return api.get<EmployeeDashboard>(`/api/admin/users/${id}/dashboard`, { period, hostname }, signal);
     },
     [id, period, detail.data?.devices?.[0]?.hostname]
   );
   const activity = useLiveActivityState(dashboard.data?.activity || null);
 
   async function toggleFullUrls() {
-    if (!detail.data) return;
-    await api.patch(`/api/admin/users/${id}`, {
-      permissions: { canViewFullUrls: !detail.data.permissions.canViewFullUrls },
-    });
-    detail.reload();
+    // Guards against a stale click firing before data loads and against a
+    // second click landing while the first request is still in flight.
+    if (!detail.data || actionBusy) return;
+    setActionBusy("fullUrls");
+    setActionError("");
+    try {
+      await api.patch(`/api/admin/users/${id}`, {
+        permissions: { canViewFullUrls: !detail.data.permissions.canViewFullUrls },
+      });
+      detail.reload();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "Could not update full URL access");
+    } finally {
+      setActionBusy(null);
+    }
   }
 
   async function toggleStatus() {
-    if (!detail.data) return;
-    await api.patch(`/api/admin/users/${id}`, {
-      status: detail.data.status === "active" ? "disabled" : "active",
-    });
-    detail.reload();
+    if (!detail.data || actionBusy) return;
+    setActionBusy("status");
+    setActionError("");
+    try {
+      await api.patch(`/api/admin/users/${id}`, {
+        status: detail.data.status === "active" ? "disabled" : "active",
+      });
+      detail.reload();
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "Could not update status");
+    } finally {
+      setActionBusy(null);
+    }
   }
 
   async function resetPassword(event: FormEvent) {
@@ -84,10 +105,22 @@ export function EmployeeDetail() {
 
   return (
     <div>
-      <Link to="/admin/employees" className="mb-4 inline-block text-sm text-[var(--color-brand-2)] hover:underline">
-        &larr; Back to employees
+      <Link
+        to="/admin/employees"
+        className="mb-4 inline-flex items-center gap-1 text-sm text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+      >
+        <Icon name="chevronsLeft" className="h-4 w-4" />
+        Back to employees
       </Link>
-      <PageHeader title={detail.data?.name || "Employee"} subtitle={detail.data?.email}>
+      <PageHeader
+        title={
+          <span className="flex items-center gap-3">
+            <Avatar name={detail.data?.name} />
+            {detail.data?.name || "Employee"}
+          </span>
+        }
+        subtitle={detail.data?.email}
+      >
         <RangePicker value={period} onChange={setPeriod} />
       </PageHeader>
 
@@ -127,16 +160,23 @@ export function EmployeeDetail() {
           ) : (
             detail.data && (
               <div className="space-y-3 text-sm">
+                <ErrorBanner message={actionError} />
                 <div className="flex items-center justify-between">
                   <span className="text-[var(--color-muted)]">Status</span>
-                  <button onClick={toggleStatus}>
-                    <Badge tone={detail.data.status === "active" ? "online" : "offline"}>{detail.data.status}</Badge>
+                  <button onClick={toggleStatus} disabled={!!actionBusy} className="disabled:opacity-60">
+                    <Badge tone={detail.data.status === "active" ? "online" : "offline"}>
+                      {actionBusy === "status" ? "Saving…" : detail.data.status}
+                    </Badge>
                   </button>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-[var(--color-muted)]">Full URL access</span>
-                  <button className="btn-ghost !px-3 !py-1 text-xs" onClick={toggleFullUrls}>
-                    {detail.data.permissions.canViewFullUrls ? "Revoke" : "Grant"}
+                  <button
+                    className="btn-ghost !px-3 !py-1 text-xs disabled:opacity-60"
+                    onClick={toggleFullUrls}
+                    disabled={!!actionBusy}
+                  >
+                    {actionBusy === "fullUrls" ? "Saving…" : detail.data.permissions.canViewFullUrls ? "Revoke" : "Grant"}
                   </button>
                 </div>
                 <div>
@@ -159,7 +199,7 @@ export function EmployeeDetail() {
                   <p className="font-medium">Reset password</p>
                   <ErrorBanner message={passwordError} />
                   {passwordMessage ? (
-                    <p className="text-xs text-green-600">{passwordMessage}</p>
+                    <p className="text-xs text-success-600 dark:text-success-400">{passwordMessage}</p>
                   ) : (
                     <p className="text-xs text-[var(--color-muted)]">
                       Sets a new password and signs the employee out of all sessions.
@@ -195,8 +235,20 @@ export function EmployeeDetail() {
         </SectionCard>
 
         <div className="lg:col-span-2">
-          {dashboard.loading && !d ? (
-            <Spinner />
+          {dashboard.loading ? (
+            <div className="grid grid-cols-2 gap-4">
+              <StatCardsSkeleton count={4} />
+              <SectionCard title="How the time is counted">
+                <div className="space-y-3">
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <Skeleton key={i} className="h-4 w-full" />
+                  ))}
+                </div>
+              </SectionCard>
+              <div className="card flex items-center justify-center">
+                <ProductivityRingSkeleton />
+              </div>
+            </div>
           ) : (
             d && (
               <div className="grid grid-cols-2 gap-4">
@@ -213,28 +265,47 @@ export function EmployeeDetail() {
         </div>
       </div>
 
-      {d && (
-        <div className="mb-5 grid grid-cols-1 gap-5">
-          <SessionsCard kind="idle" userId={id} from={range.from} to={range.to} />
-          <SessionsCard kind="break" userId={id} from={range.from} to={range.to} />
+      {dashboard.loading ? (
+        <div className="mb-5 flex flex-col gap-5">
+          <SectionCard title="Idle sessions">
+            <TableSkeleton rows={4} cols={5} />
+          </SectionCard>
+          <SectionCard title="Break sessions">
+            <TableSkeleton rows={4} cols={5} />
+          </SectionCard>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <SectionCard title="Top applications">
+              <BarListSkeleton />
+            </SectionCard>
+            <SectionCard title="Top websites">
+              <BarListSkeleton />
+            </SectionCard>
+          </div>
         </div>
-      )}
+      ) : (
+        d && (
+          <>
+            <div className="mb-5 grid grid-cols-1 gap-5">
+              <SessionsCard kind="idle" userId={id} from={range.from} to={range.to} />
+              <SessionsCard kind="break" userId={id} from={range.from} to={range.to} />
+            </div>
 
-      {d && (
-        <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <SectionCard title="Top applications">
-            <BarList items={d.topApps.map((a) => ({ label: a.app, seconds: a.seconds }))} />
-          </SectionCard>
-          <SectionCard title="Top websites">
-            <BarList
-              items={d.topWebsites.map((w) => ({
-                label: w.domain,
-                sublabel: <DomainLink domain={w.domain} />,
-                seconds: w.seconds,
-              }))}
-            />
-          </SectionCard>
-        </div>
+            <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <SectionCard title="Top applications">
+                <BarList items={d.topApps.map((a) => ({ label: a.app, seconds: a.seconds }))} />
+              </SectionCard>
+              <SectionCard title="Top websites">
+                <BarList
+                  items={d.topWebsites.map((w) => ({
+                    label: w.domain,
+                    sublabel: <DomainLink domain={w.domain} />,
+                    seconds: w.seconds,
+                  }))}
+                />
+              </SectionCard>
+            </div>
+          </>
+        )
       )}
 
       <LiveFeed userId={id} loadPath={`/api/admin/users/${id}/activity`} showHost title="Recent activity" />

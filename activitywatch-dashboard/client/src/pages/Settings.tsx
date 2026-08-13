@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { PageHeader, SectionCard, ErrorBanner } from "../components/ui";
+import { PageHeader, SectionCard, ErrorBanner, SuccessBanner } from "../components/ui";
 
 export function Settings() {
   const { user } = useAuth();
@@ -35,11 +35,7 @@ export function Settings() {
         <SectionCard title="Change password">
           <form onSubmit={changePassword} className="flex flex-col gap-4">
             <ErrorBanner message={error} />
-            {message && (
-              <div className="rounded-lg border border-green-500/40 bg-green-900/20 px-4 py-3 text-sm text-green-300">
-                {message}
-              </div>
-            )}
+            <SuccessBanner message={message} />
             <label className="flex flex-col gap-1.5 text-sm">
               <span className="text-[var(--color-muted)]">Current password</span>
               <input
@@ -76,7 +72,13 @@ export function Settings() {
                   Controlled by an administrator for privacy compliance.
                 </p>
               </div>
-              <span className={user?.permissions.canViewFullUrls ? "text-green-400" : "text-[var(--color-muted)]"}>
+              <span
+                className={
+                  user?.permissions.canViewFullUrls
+                    ? "text-success-600 dark:text-success-400"
+                    : "text-[var(--color-muted)]"
+                }
+              >
                 {user?.permissions.canViewFullUrls ? "Enabled" : "Disabled"}
               </span>
             </div>

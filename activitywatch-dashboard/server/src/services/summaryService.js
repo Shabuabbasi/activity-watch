@@ -1,5 +1,6 @@
 import { Device } from "../models/Device.js";
 import { User } from "../models/User.js";
+import mongoose from "mongoose";
 import {
   buildMatch,
   getTopApps,
@@ -14,6 +15,7 @@ import { ONLINE_WINDOW_MS } from "../utils/presence.js";
 import { getAttendance, getAttendanceForUsers, sumAttendance } from "./attendanceService.js";
 import { resolveConfig } from "./configService.js";
 import { buildActivityView } from "./activityViewService.js";
+import { findActiveAgentSession, findActiveAgentSessions } from "./agentSessionService.js";
 import * as activityStateRepository from "../repositories/activityStateRepository.js";
 
 export function isOnline(lastSeen) {
@@ -33,27 +35,46 @@ export function sanitizeEvents(events, canViewFullUrls) {
   });
 }
 
+function validUserId(value) {
+  if (value == null || value === "") return null;
+  const id = String(value);
+  // Guard against literal "null"/"undefined" and other non-ObjectId junk that
+  // would otherwise crash User.find({ _id: { $in } }) with CastError.
+  if (!mongoose.isValidObjectId(id)) return null;
+  return id;
+}
+
 export async function attachUserNamesToEvents(events) {
-  const userIds = [...new Set(events.map((event) => String(event.userId)).filter(Boolean))];
-  if (!userIds.length) return events;
+  const userIds = [...new Set(events.map((event) => validUserId(event.userId)).filter(Boolean))];
+  if (!userIds.length) {
+    return events.map((event) => ({ ...event, userName: null }));
+  }
 
   const users = await User.find({ _id: { $in: userIds } }).select("name").lean();
   const usersById = new Map(users.map((user) => [String(user._id), user.name]));
 
-  return events.map((event) => ({
-    ...event,
-    userName: event.userId ? usersById.get(String(event.userId)) || null : null,
-  }));
+  return events.map((event) => {
+    const id = validUserId(event.userId);
+    return {
+      ...event,
+      userName: id ? usersById.get(id) || null : null,
+    };
+  });
 }
 
-// Project the persisted activity state of an employee's devices. The device that
-// reported most recently is the primary one shown on the dashboard.
+// Project the persisted activity state of an employee's devices.
 async function buildActivityForUser(userId) {
-  const [states, config, devices] = await Promise.all([
+  const [states, config, session] = await Promise.all([
     activityStateRepository.findByUserId(userId),
     resolveConfig(null),
-    Device.find({ assignedUserId: userId }).select("hostname lastSeen").lean(),
+    findActiveAgentSession({ userId }),
   ]);
+
+  let devices = [];
+  if (session?.deviceId) {
+    const device = await Device.findOne({ deviceId: session.deviceId }).select("hostname lastSeen").lean();
+    if (device) devices = [device];
+  }
 
   const devicesByHostname = new Map(devices.map((device) => [device.hostname, device]));
   const views = states.map((state) =>
@@ -132,10 +153,18 @@ export async function buildAdminDashboard({ from, to }) {
   });
   const attendance = sumAttendance([...attendanceByUser.values()]);
 
-  // A user is "online" if any of their assigned devices reported in recently.
-  const onlineUserIds = new Set(
-    devices.filter((d) => d.assignedUserId && isOnline(d.lastSeen)).map((d) => String(d.assignedUserId))
+  // A user is "online" if they have an active agent session on a recently seen device.
+  const activeSessions = await findActiveAgentSessions();
+  const devicesByDeviceId = new Map(
+    devices.filter((d) => d.deviceId).map((d) => [String(d.deviceId), d])
   );
+  const onlineUserIds = new Set();
+  for (const session of activeSessions) {
+    const device = session.deviceId ? devicesByDeviceId.get(String(session.deviceId)) : null;
+    if (device && isOnline(device.lastSeen)) {
+      onlineUserIds.add(String(session.userId));
+    }
+  }
   const online = employees.filter((e) => onlineUserIds.has(String(e._id))).length;
 
   // Employees with any activity in range are "active users".
@@ -174,7 +203,7 @@ export async function buildAdminDashboard({ from, to }) {
     topWebsites,
     companyProductivity: productivity.score,
     liveFeed: sanitizeEvents(liveEventsWithNames, false),
-    unassignedDevices: devices.filter((d) => !d.assignedUserId).length,
+    unassignedDevices: devices.filter((d) => !d.deviceId).length,
   };
 }
 
@@ -183,12 +212,15 @@ export async function buildAdminDashboard({ from, to }) {
 export async function buildEmployeeRoster() {
   const [users, devices, config] = await Promise.all([
     User.find().sort({ createdAt: -1 }).lean(),
-    Device.find().select("assignedUserId lastSeen hostname _id").lean(),
+    Device.find().select("deviceId lastSeen hostname _id").lean(),
     resolveConfig(null),
   ]);
 
   const states = await activityStateRepository.findByUserIds(users.map((u) => u._id));
   const devicesById = new Map(devices.map((device) => [String(device._id), device]));
+  const devicesByDeviceId = new Map(
+    devices.filter((d) => d.deviceId).map((d) => [String(d.deviceId), d])
+  );
 
   const statesByUser = new Map();
   for (const state of states) {
@@ -206,10 +238,13 @@ export async function buildEmployeeRoster() {
   }
 
   const devicesByUser = new Map();
-  for (const device of devices) {
-    if (!device.assignedUserId) continue;
-    const key = String(device.assignedUserId);
-    devicesByUser.set(key, [...(devicesByUser.get(key) || []), device]);
+  const activeSessions = await findActiveAgentSessions();
+  for (const session of activeSessions) {
+    const userId = String(session.userId);
+    const device = session.deviceId ? devicesByDeviceId.get(String(session.deviceId)) : null;
+    if (device) {
+      devicesByUser.set(userId, [device]);
+    }
   }
 
   return users.map((user) => {

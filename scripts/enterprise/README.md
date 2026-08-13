@@ -14,10 +14,11 @@ You cannot compile the Windows `.exe` on macOS locally. Use the workflow below.
 
 ## Ingest URL
 
-Default:
+There is no built-in default — you must supply your HTTPS ingest URL every time
+you build or configure the agent, e.g.:
 
 ```text
-http://208.110.71.151/api/events/ingest
+https://your-domain.example.com/api/events/ingest
 ```
 
 ## Host installer on the dashboard server (avoids GitHub artifact quota)
@@ -33,7 +34,7 @@ From your Mac (or any machine with `gh` / the GitHub website):
 
 1. Push this branch to GitHub (if not already).
 2. Open **Actions** → **Enterprise Windows Agent** → **Run workflow**.
-3. Confirm `backend_url` (default is your live ingest URL).
+3. Enter `backend_url` — required, must be your `https://` ingest URL (the build fails if missing or not HTTPS).
 4. Wait for the job (~20–40 min on `windows-latest`).
 5. Download the artifact **`sterlingsworks-windows-agent`**.
 
@@ -48,7 +49,7 @@ CLI alternative:
 
 ```bash
 gh workflow run "Enterprise Windows Agent" \
-  -f backend_url=http://208.110.71.151/api/events/ingest
+  -f backend_url=https://your-domain.example.com/api/events/ingest
 # later:
 gh run download --name sterlingsworks-windows-agent
 ```
@@ -87,6 +88,19 @@ cd C:\path\to\activity-watch
 Output: `dist\sterlingsworks-agent-setup.exe`
 
 ## macOS desktop app
+
+> **⚠️ These builds are not Apple-signed/notarized.** The `xattr -dr
+> com.apple.quarantine` steps below remove macOS's Gatekeeper quarantine flag,
+> which is what lets an unsigned app run at all — it also means Gatekeeper's
+> tamper/malware check on this specific binary is skipped. That's an
+> acceptable trade-off for a quick internal test build, but for real employee
+> rollout the correct fix is to sign with an Apple Developer ID Application
+> certificate and notarize with `notarytool` (requires a paid Apple Developer
+> Program membership) so employees never need to run an `xattr` workaround at
+> all. None of the scripts in this folder do that today; if/when you have a
+> Developer ID cert, add `codesign --sign "Developer ID Application: ..."`
+> after `make-dmg-from-zip.sh` builds the `.app` and before packaging the DMG,
+> then `xcrun notarytool submit` + `xcrun stapler staple` on the result.
 
 ### A) Run now (portable — no `.app` needed)
 
@@ -197,7 +211,7 @@ Workflow: `.github/workflows/enterprise-windows.yml`
 ## Verify
 
 ```bash
-curl -s -X POST http://208.110.71.151/api/events/ingest \
+curl -s -X POST https://your-domain.example.com/api/events/ingest \
   -H "Content-Type: application/json" \
   -d '{"source":"activitywatch","bucket_id":"aw-watcher-window_test-host","event":{"timestamp":"2026-07-22T10:00:00.000Z","duration":1,"data":{"app":"Test"}}}'
 ```

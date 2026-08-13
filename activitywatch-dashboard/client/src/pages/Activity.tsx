@@ -5,16 +5,16 @@ import { useLiveActivityState } from "../lib/socket";
 import { periodRange } from "../lib/range";
 import { formatDuration } from "../lib/format";
 import type { ActivityView, Period } from "../lib/types";
-import { PageHeader, SectionCard, Spinner, ErrorBanner } from "../components/ui";
+import { PageHeader, SectionCard, ErrorBanner, CardSkeleton } from "../components/ui";
 import { RangePicker } from "../components/RangePicker";
 import { ActivityStatus, BreakActions, BreakBanner } from "../components/ActivityStatus";
 import { SessionsCard } from "../components/SessionsCard";
 
 export function Activity() {
-  const [period, setPeriod] = useState<Period>("week");
+  const [period, setPeriod] = useState<Period>("day");
   const range = useMemo(() => periodRange(period), [period]);
 
-  const current = useApi<ActivityView>(() => api.get<ActivityView>("/api/idle/current"), []);
+  const current = useApi<ActivityView>((signal) => api.get<ActivityView>("/api/idle/current", undefined, signal), []);
   const activity = useLiveActivityState(current.data);
 
   return (
@@ -23,14 +23,14 @@ export function Activity() {
         <RangePicker value={period} onChange={setPeriod} />
       </PageHeader>
 
-      <ErrorBanner message={current.error} />
+      <ErrorBanner message={current.error} onRetry={current.reload} />
       <BreakBanner view={activity} onResumed={current.reload} />
 
       <div className="mb-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
         <div className="lg:col-span-2">
           <SectionCard title="Current status">
             {current.loading && !activity ? (
-              <Spinner />
+              <CardSkeleton />
             ) : (
               <ActivityStatus view={activity}>
                 <BreakActions view={activity} onChanged={current.reload} />

@@ -12,13 +12,14 @@ import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Dict, Optional
 
 from . import __version__
 from .config import AgentConfig
 from .device_id import load_or_create_device_id
 from .identity import clear_identity, write_identity
-from .login_ui import ACTION_REGISTER, prompt_login
+from .login_ui import ACTION_REGISTER, native_window_available, prompt_login
 from .secure_store import clear_tokens, load_tokens, store_tokens
 from .session_control import clear_session_status
 
@@ -45,10 +46,45 @@ class AgentSession:
     user_email: str = ""
 
 
+class AuthOutcomeKind(Enum):
+    """Why `interactive_login` returned what it returned.
+
+    `CANCELLED` and `UNAVAILABLE` both mean "no session", but they are not the
+    same thing: a cancellation is an employee's deliberate choice and must never
+    be treated as a failure, while `UNAVAILABLE` means this machine genuinely
+    cannot show any login UI at all, which is a real, actionable problem.
+    """
+
+    SESSION = "session"
+    CANCELLED = "cancelled"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass
+class AuthOutcome:
+    kind: AuthOutcomeKind
+    session: Optional[AgentSession] = None
+
+    @property
+    def cancelled(self) -> bool:
+        return self.kind is AuthOutcomeKind.CANCELLED
+
+    @property
+    def unavailable(self) -> bool:
+        return self.kind is AuthOutcomeKind.UNAVAILABLE
+
+
 class AuthError(Exception):
-    def __init__(self, message: str, *, status: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: Optional[int] = None,
+        code: Optional[str] = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 class PendingApproval(Exception):
@@ -91,16 +127,21 @@ def _request_json(
             raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = ""
+        error_code = None
         try:
             payload = json.loads(exc.read(2048).decode("utf-8", errors="replace"))
-            if isinstance(payload, dict) and isinstance(payload.get("error"), str):
-                detail = payload["error"]
+            if isinstance(payload, dict):
+                if isinstance(payload.get("error"), str):
+                    detail = payload["error"]
+                details = payload.get("details")
+                if isinstance(details, dict) and isinstance(details.get("code"), str):
+                    error_code = details["code"]
         except (OSError, ValueError):
             detail = ""
         message = "HTTP {}".format(exc.code)
         if detail:
             message += ": " + detail
-        raise AuthError(message, status=exc.code) from None
+        raise AuthError(message, status=exc.code, code=error_code) from None
     except OSError as exc:
         raise AuthError(str(exc)) from None
 
@@ -169,16 +210,31 @@ def _clear(config: AgentConfig) -> None:
     clear_session_status(config.data_dir)
 
 
-def fetch_signup_policy(config: AgentConfig) -> Dict[str, bool]:
-    """Whether the login window should offer Register. Fails soft to 'no'."""
+def fetch_agent_client_config(config: AgentConfig) -> Dict[str, bool]:
+    """Public agent settings from the server. Fails soft to safe defaults."""
+    defaults = {
+        "signupEnabled": False,
+        "requireCompanyCode": False,
+        "allowUserQuit": False,
+    }
     try:
         payload = _request_json(config.api_url, "GET", PATH_CONFIG, timeout=config.api_timeout)
     except AuthError as exc:
-        logger.warning("Could not read agent signup policy: %s", exc)
-        return {"signupEnabled": False, "requireCompanyCode": False}
+        logger.warning("Could not read agent client config: %s", exc)
+        return defaults
     return {
         "signupEnabled": bool(payload.get("signupEnabled")),
         "requireCompanyCode": bool(payload.get("requireCompanyCode")),
+        "allowUserQuit": bool(payload.get("allowUserQuit")),
+    }
+
+
+def fetch_signup_policy(config: AgentConfig) -> Dict[str, bool]:
+    """Whether the login window should offer Register. Fails soft to 'no'."""
+    policy = fetch_agent_client_config(config)
+    return {
+        "signupEnabled": policy["signupEnabled"],
+        "requireCompanyCode": policy["requireCompanyCode"],
     }
 
 
@@ -291,8 +347,10 @@ def _friendly_error(exc: AuthError) -> str:
     return text
 
 
-def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Optional[AgentSession]:
-    """Return a usable agent session, prompting for login when needed."""
+def try_silent_session(config: AgentConfig) -> Optional[AgentSession]:
+    """Attempt to establish a session with no UI at all: a cached access token
+    that still validates, or a refresh token that still works. Returns None
+    when interactive sign-in is genuinely required."""
     device_id = load_or_create_device_id(config.data_dir)
     stored = load_tokens(config.data_dir) or {}
 
@@ -333,16 +391,36 @@ def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Op
             logger.warning("Refresh failed: %s", exc)
             _clear(config)
 
-    if not interactive:
-        return None
+    return None
 
-    policy = fetch_signup_policy(config)
-    error = ""
-    notice = ""
-    last_email = str(stored.get("userEmail") or "")
+
+def interactive_login(
+    config: AgentConfig,
+    *,
+    email: str = "",
+    error: str = "",
+    notice: str = "",
+) -> AuthOutcome:
+    """Show the Sign In / Register window until it produces a session or the
+    employee explicitly dismisses it.
+
+    Returns an `AuthOutcome` rather than a bare `Optional[AgentSession]` so the
+    caller can tell a deliberate cancel apart from a genuine environment
+    failure -- the two must never be handled the same way.
+    """
+    device_id = load_or_create_device_id(config.data_dir)
+    stored = load_tokens(config.data_dir) or {}
+    last_email = email or str(stored.get("userEmail") or "")
+
+    if native_window_available():
+        # The native window resolves its own signup policy asynchronously right
+        # after it is shown, so first paint never waits on this network call.
+        policy = {"signupEnabled": False, "requireCompanyCode": False}
+    else:
+        policy = fetch_signup_policy(config)
 
     while True:
-        request = prompt_login(
+        result = prompt_login(
             api_base=config.api_url,
             device_id=device_id,
             hostname=_hostname_guess(config),
@@ -355,9 +433,18 @@ def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Op
             require_company_code=policy["requireCompanyCode"],
             api_timeout=config.api_timeout,
         )
+        if result.unavailable:
+            logger.error("No login UI backend is available on this machine")
+            return AuthOutcome(kind=AuthOutcomeKind.UNAVAILABLE)
+        if result.cancelled:
+            logger.info("Employee closed the sign-in window; staying signed out")
+            return AuthOutcome(kind=AuthOutcomeKind.CANCELLED)
+
+        request = result.request
         if request is None:
-            logger.error("Login cancelled; agent cannot start without an employee session")
-            return None
+            # Defensive only: LoginPromptResult guarantees one of the three
+            # branches above is set whenever request is None.
+            return AuthOutcome(kind=AuthOutcomeKind.CANCELLED)
 
         # The native window already authenticated; just persist what it returned.
         if request.session_payload is not None:
@@ -373,7 +460,7 @@ def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Op
                 session.user_name or session.user_email,
                 session.employee_id,
             )
-            return session
+            return AuthOutcome(kind=AuthOutcomeKind.SESSION, session=session)
 
         last_email = request.email
         error = ""
@@ -398,13 +485,27 @@ def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Op
                     session.user_name or session.user_email,
                     session.employee_id,
                 )
-            return session
+            return AuthOutcome(kind=AuthOutcomeKind.SESSION, session=session)
         except PendingApproval as exc:
             logger.warning("Registration pending approval: %s", exc)
             notice = str(exc)
         except AuthError as exc:
             logger.error("%s failed: %s", request.action, exc)
             error = _friendly_error(exc)
+
+
+def ensure_authenticated(config: AgentConfig, *, interactive: bool = True) -> Optional[AgentSession]:
+    """Backward-compatible helper for one-shot/CLI use (`--once`): try silently,
+    then -- if allowed -- interactively, collapsing the richer `AuthOutcome` down
+    to a plain session. The LaunchAgent's normal run loop does not use this; it
+    drives `try_silent_session`/`interactive_login` directly so it can react to
+    a cancellation without exiting."""
+    session = try_silent_session(config)
+    if session is not None:
+        return session
+    if not interactive:
+        return None
+    return interactive_login(config).session
 
 
 def logout(config: AgentConfig, access_token: Optional[str] = None) -> None:

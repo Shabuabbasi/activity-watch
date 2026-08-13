@@ -107,6 +107,8 @@ export const DEFAULT_IDLE_CONFIG = {
   idleTimeoutSeconds: 300,
   popupCountdownSeconds: 60,
   popupEnabled: true,
+  // When false (default), the SW menu bar item hides "Quit Sterlings Agent".
+  allowUserQuit: false,
   // Ceiling on work credited to a single stretch of inactivity purely because a
   // document or review context was in the foreground. Reading is real work, but with no
   // input at all it is indistinguishable from a machine left open on a document, so the

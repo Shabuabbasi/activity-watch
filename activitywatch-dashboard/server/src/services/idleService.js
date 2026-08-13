@@ -7,6 +7,7 @@ import { isMeeting } from "./meetingDetectionService.js";
 import { isReading } from "./readingDetectionService.js";
 import { resolveConfigForUser } from "./configService.js";
 import { buildActivityView } from "./activityViewService.js";
+import { findActiveAgentSession } from "./agentSessionService.js";
 import * as activityStateRepository from "../repositories/activityStateRepository.js";
 import * as idleSessionRepository from "../repositories/idleSessionRepository.js";
 import * as breakSessionRepository from "../repositories/breakSessionRepository.js";
@@ -22,21 +23,47 @@ export async function findDeviceByHostname(hostname) {
   return device;
 }
 
-// The machine an employee is considered to be working on: the one that reported in
-// most recently. Used by admin views that address a person rather than a device.
+// Resolve the employee currently tracked on a device from an active agent session.
+export async function resolveUserIdForDevice(device) {
+  if (device?.deviceId) {
+    const session = await findActiveAgentSession({ deviceId: device.deviceId });
+    if (session) return session.userId;
+  }
+  const state = device?._id ? await activityStateRepository.findByDeviceId(device._id) : null;
+  if (state?.userId) return state.userId;
+  return null;
+}
+
+// The machine an employee is considered to be working on: their active agent session.
 export async function findPrimaryDeviceForUser(userId) {
-  const device = await Device.findOne({ assignedUserId: userId }).sort({ lastSeen: -1 }).lean();
-  if (!device) throw new ApiError(404, "No device is assigned to this user");
-  return device;
+  const session = await findActiveAgentSession({ userId });
+  if (session?.deviceId) {
+    const device = await Device.findOne({ deviceId: session.deviceId }).lean();
+    if (device) return device;
+  }
+
+  const event = await ActivityEvent.findOne({ userId })
+    .sort({ eventTimestamp: -1 })
+    .select("hostname deviceId")
+    .lean();
+  if (event?.hostname) {
+    const device = await Device.findOne({ hostname: event.hostname }).lean();
+    if (device) return device;
+  }
+
+  throw new ApiError(404, "No active device session for this user");
 }
 
 // Employee-initiated actions (Start Break / Resume Work from the dashboard) do not
-// carry a hostname, so fall back to the machine that reported in most recently.
+// carry a hostname, so fall back to the machine with an active agent session.
 export async function resolveDeviceForUser(userId, hostname) {
   if (hostname) {
     const device = await findDeviceByHostname(hostname);
-    if (String(device.assignedUserId || "") !== String(userId)) {
-      throw new ApiError(403, "Device is not assigned to this user");
+    const session = device.deviceId
+      ? await findActiveAgentSession({ deviceId: device.deviceId })
+      : null;
+    if (!session || String(session.userId) !== String(userId)) {
+      throw new ApiError(403, "No active session on this device for this user");
     }
     return device;
   }
@@ -102,7 +129,7 @@ function classify(foreground, config) {
   };
 }
 
-async function executeCommands({ commands, device }) {
+async function executeCommands({ commands, device, userId }) {
   const patch = {};
   const effects = [];
 
@@ -123,7 +150,7 @@ async function executeCommands({ commands, device }) {
         const opened = await idleSessionRepository.openSession({
           deviceId: device._id,
           hostname: device.hostname,
-          userId: device.assignedUserId,
+          userId,
           startTime: command.at,
           reason: command.reason,
         });
@@ -146,7 +173,7 @@ async function executeCommands({ commands, device }) {
         const opened = await breakSessionRepository.openSession({
           deviceId: device._id,
           hostname: device.hostname,
-          userId: device.assignedUserId,
+          userId,
           startTime: command.at,
           reason: command.reason,
         });
@@ -188,12 +215,13 @@ async function recordSessionIds(deviceId, patch) {
 // action). The state document is claimed with an optimistic revision check *before*
 // side effects run; session writes are idempotent, and the machine repairs any
 // half-applied transition on the following tick.
-export async function applySignals({ device, signals = {}, now = new Date(), source = "api" }) {
-  const config = await resolveConfigForUser(device.assignedUserId);
+export async function applySignals({ device, userId = null, signals = {}, now = new Date(), source = "api" }) {
+  const resolvedUserId = userId || (await resolveUserIdForDevice(device));
+  const config = await resolveConfigForUser(resolvedUserId);
   let state = await activityStateRepository.ensureForDevice({
     deviceId: device._id,
     hostname: device.hostname,
-    userId: device.assignedUserId,
+    userId: resolvedUserId,
   });
 
   const presence =
@@ -225,7 +253,7 @@ export async function applySignals({ device, signals = {}, now = new Date(), sou
       set: {
         ...result.state,
         presence,
-        userId: device.assignedUserId || null,
+        userId: resolvedUserId || null,
         foregroundApp: foreground.app || null,
         foregroundTitle: foreground.title || null,
         foregroundUrl: foreground.url || null,
@@ -257,7 +285,7 @@ export async function applySignals({ device, signals = {}, now = new Date(), sou
     };
   }
 
-  const { patch, effects } = await executeCommands({ commands: result.commands, device });
+  const { patch, effects } = await executeCommands({ commands: result.commands, device, userId: resolvedUserId });
   if (Object.keys(patch).length) {
     state = (await recordSessionIds(device._id, patch)) || state;
   }
@@ -272,7 +300,14 @@ export async function applySignals({ device, signals = {}, now = new Date(), sou
 
 // Desktop agent heartbeat: local input recency + foreground window, in exchange for
 // the authoritative state and any popup the agent should be showing.
-export async function reportAgentState({ hostname, lastInputAt, idleSeconds, foreground, agentVersion }) {
+export async function reportAgentState({
+  hostname,
+  userId,
+  lastInputAt,
+  idleSeconds,
+  foreground,
+  agentVersion,
+}) {
   const device = await findDeviceByHostname(hostname);
   const now = new Date();
 
@@ -290,6 +325,7 @@ export async function reportAgentState({ hostname, lastInputAt, idleSeconds, for
   const derived = await deriveSignalsFromEvents(hostname);
   const { view } = await applySignals({
     device,
+    userId,
     source: "agent",
     now,
     signals: {
@@ -306,47 +342,54 @@ export async function reportAgentState({ hostname, lastInputAt, idleSeconds, for
   return view;
 }
 
-async function applyIntent({ device, intent, nonce, breakReason }) {
+async function applyIntent({ device, userId = null, intent, nonce, breakReason }) {
   const state = await activityStateRepository.findByDeviceId(device._id);
+  const resolvedUserId = userId || state?.userId || (await resolveUserIdForDevice(device));
 
   // Replies carrying a stale (or already-resolved) popup nonce are ignored instead of
   // resurrecting a dismissed prompt. This is what makes the popup buttons safe to
   // retry and guarantees no second prompt after an automatic return from idle.
   if (nonce && nonce !== state?.popupNonce) {
-    const config = await resolveConfigForUser(device.assignedUserId);
+    const config = await resolveConfigForUser(resolvedUserId);
     return { ignored: true, view: buildActivityView({ state: state || {}, device, config }) };
   }
 
-  const { view } = await applySignals({ device, source: "api", signals: { intent, breakReason } });
+  const { view } = await applySignals({
+    device,
+    userId: resolvedUserId,
+    source: "api",
+    signals: { intent, breakReason },
+  });
   return { ignored: false, view };
 }
 
-export async function continueWorking({ hostname, nonce }) {
+export async function continueWorking({ hostname, userId = null, nonce }) {
   const device = await findDeviceByHostname(hostname);
-  return applyIntent({ device, intent: INTENTS.CONTINUE, nonce });
+  return applyIntent({ device, userId, intent: INTENTS.CONTINUE, nonce });
 }
 
-export async function confirmIdle({ hostname, nonce }) {
+export async function confirmIdle({ hostname, userId = null, nonce }) {
   const device = await findDeviceByHostname(hostname);
-  return applyIntent({ device, intent: INTENTS.CONFIRM_IDLE, nonce });
+  return applyIntent({ device, userId, intent: INTENTS.CONFIRM_IDLE, nonce });
 }
 
-export async function startBreak({ device, nonce, reason }) {
-  return applyIntent({ device, intent: INTENTS.START_BREAK, nonce, breakReason: reason });
+export async function startBreak({ device, userId = null, nonce, reason }) {
+  return applyIntent({ device, userId, intent: INTENTS.START_BREAK, nonce, breakReason: reason });
 }
 
-export async function resumeWork({ device }) {
-  return applyIntent({ device, intent: INTENTS.RESUME_WORK });
+export async function resumeWork({ device, userId = null }) {
+  return applyIntent({ device, userId, intent: INTENTS.RESUME_WORK });
 }
 
 // Read-only current state. Signals are not applied here so a dashboard poll can never
 // move the machine; the popup countdown is still reported live.
-export async function getCurrentState({ device }) {
-  const config = await resolveConfigForUser(device.assignedUserId);
+export async function getCurrentState({ device, userId = null }) {
+  const resolvedUserId = userId || (await resolveUserIdForDevice(device));
+  const config = await resolveConfigForUser(resolvedUserId);
   const state = await activityStateRepository.ensureForDevice({
     deviceId: device._id,
     hostname: device.hostname,
-    userId: device.assignedUserId,
+    userId: resolvedUserId,
   });
   return buildActivityView({ state, device, config });
 }

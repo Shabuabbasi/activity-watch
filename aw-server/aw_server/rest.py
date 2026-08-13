@@ -331,6 +331,10 @@ class QueryResource(Resource):
         except QueryException as qe:
             traceback.print_exc()
             return {"type": type(qe).__name__, "message": str(qe)}, 400
+        except Exception as e:
+            traceback.print_exc()
+            logger.error("Unexpected error in query endpoint: %s", e)
+            return {"type": type(e).__name__, "message": str(e)}, 500
 
 
 # EXPORT AND IMPORT

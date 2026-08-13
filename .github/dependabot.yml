@@ -1,0 +1,20 @@
+# Keeps the custom Sterlings Works code (dashboard server/client) and the
+# repo's own GitHub Actions up to date. The vendored ActivityWatch submodules
+# each have their own dependabot.yml under their respective directories; this
+# root-level config is scoped to the code that isn't covered by any of those.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/activitywatch-dashboard/server"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "npm"
+    directory: "/activitywatch-dashboard/client"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"

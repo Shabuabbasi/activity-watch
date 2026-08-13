@@ -18,6 +18,7 @@ const updateSchema = z
     idleTimeoutSeconds: z.number().int().min(60).max(7200).optional(),
     popupCountdownSeconds: z.number().int().min(10).max(600).optional(),
     popupEnabled: z.boolean().optional(),
+    allowUserQuit: z.boolean().optional(),
     passiveWorkMaxSeconds: z.number().int().min(0).max(28800).optional(),
     offlineThresholdSeconds: z.number().int().min(60).max(3600).optional(),
     meetingApps: matcherList.optional(),

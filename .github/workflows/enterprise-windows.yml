@@ -11,9 +11,8 @@ on:
   workflow_dispatch:
     inputs:
       backend_url:
-        description: "Ingest URL written into employee aw-server.toml"
+        description: "HTTPS ingest URL written into employee aw-server.toml (e.g. https://activity.example.com/api/events/ingest)"
         required: true
-        default: "http://208.110.71.151/api/events/ingest"
       python_version:
         description: "Python version"
         required: true
@@ -52,6 +51,16 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Validate backend_url
+        run: |
+          case "$BACKEND_URL" in
+            https://*) ;;
+            *)
+              echo "::error::backend_url must be a non-empty HTTPS URL (got: '${BACKEND_URL:-<empty>}'). Plaintext HTTP and hardcoded IPs are not allowed for production installers." >&2
+              exit 1
+              ;;
+          esac
 
       - name: Set up Python
         uses: actions/setup-python@v5

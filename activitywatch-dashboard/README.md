@@ -25,14 +25,19 @@ Employee machine (unchanged ActivityWatch)                Enterprise platform (t
 ```
 
 ### How activity is linked to an employee
-On first launch the desktop agent shows an employee **login** (email + password). The API
-auto-creates/updates the device (`deviceId` + hostname) and binds it to that employee — no
-admin Devices assign step. Tokens live in the macOS Keychain; the agent writes a short-lived
-identity file that `aw-server`'s forwarder attaches to every uploaded event
-(`employeeId`, `deviceId`, `sessionId` + `Authorization: Bearer`).
+On launch the desktop agent shows an employee **login** (email + password). The API verifies
+credentials, enforces **one active agent session per employee**, and creates a session tied to
+that employee and the current machine (`deviceId` + hostname). Tokens live in the macOS
+Keychain; the agent writes a short-lived identity file that `aw-server`'s forwarder attaches
+to every uploaded event (`employeeId`, `deviceId`, `sessionId` + `Authorization: Bearer`).
 
-Legacy fallback: if an event arrives without a Bearer token, ingest still resolves
-`hostname → assignedUserId` so older installs keep working.
+The employee is always derived from the Bearer token → session → user. A physical Mac is not
+permanently owned by one employee; different people can sign in on the same machine over time,
+but only one employee may have an active session at a time, and only one employee may be signed
+in on a given device at a time.
+
+If nobody is signed in, the forwarder does not upload activity and ingest rejects the request —
+there are no unclaimed (`userId: null`) events.
 
 ### Sign In / Register window
 The window is a native AppKit helper (`enterprise-agent/macos_login_window.swift`, shipped
@@ -341,7 +346,8 @@ path, which is not user-visible because the agent path drives the popup.
 | GET/PUT | `/api/config/idle` | admin | Idle policy (thresholds, countdown, popup, app lists) |
 
 Preferred agent trust model: **employee Bearer token** from `/api/agent/login` (device auto-bound).
-Legacy: hostname (+ optional `AGENT_TOKEN` / `X-Agent-Token`) still works for older installs.
+`POST /api/events/ingest` requires that Bearer (no anonymous / `AGENT_TOKEN`-only events).
+Idle and break agent routes still accept hostname + optional `AGENT_TOKEN` / `X-Agent-Token`.
 Employees are always hard-scoped to their own sessions; `/api/config/idle` is admin-only.
 
 ## Scalability & future-ready

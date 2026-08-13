@@ -32,6 +32,7 @@ const idleConfigSchema = new mongoose.Schema(
       max: 600,
     },
     popupEnabled: { type: Boolean, default: DEFAULT_IDLE_CONFIG.popupEnabled },
+    allowUserQuit: { type: Boolean, default: DEFAULT_IDLE_CONFIG.allowUserQuit },
 
     // How much of one uninterrupted inactivity stretch a reading/review context can earn.
     passiveWorkMaxSeconds: {

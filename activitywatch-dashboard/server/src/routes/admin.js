@@ -21,6 +21,7 @@ import {
   sanitizeEvents,
   attachUserNamesToEvents,
 } from "../services/summaryService.js";
+import { findActiveSessionsByDeviceIds, findActiveAgentSession } from "../services/agentSessionService.js";
 import { buildMatch, getRecentEvents } from "../services/activityService.js";
 
 export const adminRouter = Router();
@@ -55,6 +56,27 @@ const assignSchema = z.object({
 
 function assertObjectId(id) {
   if (!mongoose.isValidObjectId(id)) throw new ApiError(400, "Invalid id");
+}
+
+// Prevents an admin from demoting or disabling the last remaining active
+// admin account (including themselves), which would lock every admin out of
+// the dashboard with no way back in short of direct database access.
+export async function assertNotLastActiveAdmin(userId, update) {
+  const willDemote = update.role === "employee";
+  const willDisable = update.status === "disabled";
+  if (!willDemote && !willDisable) return;
+
+  const current = await User.findById(userId).select("role status").lean();
+  if (!current || current.role !== "admin" || current.status !== "active") return;
+
+  const remainingActiveAdmins = await User.countDocuments({
+    _id: { $ne: userId },
+    role: "admin",
+    status: "active",
+  });
+  if (remainingActiveAdmins === 0) {
+    throw new ApiError(409, "Cannot demote or disable the last remaining admin account");
+  }
 }
 
 // --- Dashboard ---------------------------------------------------------------
@@ -99,7 +121,12 @@ adminRouter.get("/users/:id", async (req, res, next) => {
     assertObjectId(req.params.id);
     const user = await User.findById(req.params.id);
     if (!user) throw new ApiError(404, "User not found");
-    const devices = await Device.find({ assignedUserId: user._id }).lean();
+    const session = await findActiveAgentSession({ userId: user._id });
+    let devices = [];
+    if (session?.deviceId) {
+      const device = await Device.findOne({ deviceId: session.deviceId }).lean();
+      if (device) devices = [device];
+    }
     res.json({ ...user.toSafeJSON(), devices });
   } catch (error) {
     next(error);
@@ -110,6 +137,7 @@ adminRouter.patch("/users/:id", validate(updateUserSchema), async (req, res, nex
   try {
     assertObjectId(req.params.id);
     const update = { ...req.body };
+    await assertNotLastActiveAdmin(req.params.id, update);
     const passwordReset = Boolean(update.password);
     if (update.password) {
       update.passwordHash = await hashPassword(update.password);
@@ -177,36 +205,47 @@ adminRouter.get("/users/:id/activity", validate(rangeSchema, "query"), async (re
 
 adminRouter.get("/devices", async (_req, res, next) => {
   try {
-    const devices = await Device.find().sort({ lastSeen: -1 }).populate("assignedUserId", "name email").lean();
+    const devices = await Device.find().sort({ lastSeen: -1 }).lean();
+    const deviceIds = devices.map((d) => d.deviceId).filter(Boolean);
+    const sessionsByDeviceId = await findActiveSessionsByDeviceIds(deviceIds);
+
     res.json(
-      devices.map((d) => ({
-        deviceId: d.deviceId || null,
-        hostname: d.hostname,
-        os: d.os || null,
-        appVersion: d.appVersion || null,
-        clients: d.clients,
-        events: d.eventCount,
-        totalDuration: d.totalDuration,
-        firstSeen: d.firstSeen,
-        lastSeen: d.lastSeen,
-        lastLoginAt: d.lastLoginAt || null,
-        online: isOnline(d.lastSeen),
-        // Devices are auto-bound on employee agent login; "employee" is the display name.
-        employee: d.assignedUserId
-          ? { id: d.assignedUserId._id, name: d.assignedUserId.name, email: d.assignedUserId.email }
-          : null,
-        // Kept for older clients during rollout.
-        assignedTo: d.assignedUserId
-          ? { id: d.assignedUserId._id, name: d.assignedUserId.name, email: d.assignedUserId.email }
-          : null,
-      }))
+      devices.map((d) => {
+        const session = d.deviceId ? sessionsByDeviceId.get(String(d.deviceId)) : null;
+        const activeUser = session?.userId
+          ? {
+              id: session.userId._id || session.userId,
+              name: session.userId.name || null,
+              email: session.userId.email || null,
+            }
+          : null;
+
+        return {
+          deviceId: d.deviceId || null,
+          hostname: d.hostname,
+          os: d.os || null,
+          appVersion: d.appVersion || null,
+          clients: d.clients,
+          events: d.eventCount,
+          totalDuration: d.totalDuration,
+          firstSeen: d.firstSeen,
+          lastSeen: d.lastSeen,
+          lastLoginAt: d.lastLoginAt || null,
+          online: isOnline(d.lastSeen),
+          activeUser,
+          activeSessionId: session?._id || null,
+          employee: activeUser,
+          assignedTo: activeUser,
+        };
+      })
     );
   } catch (error) {
     next(error);
   }
 });
 
-// Admin-only ownership changes. Employee login never reassigns a bound device.
+// Legacy admin ownership changes for historical event re-attribution only.
+// Does not affect agent login or session-based tracking.
 adminRouter.post("/devices/:hostname/assign", validate(assignSchema), async (req, res, next) => {
   try {
     const { userId } = req.body;
@@ -219,13 +258,31 @@ adminRouter.post("/devices/:hostname/assign", validate(assignSchema), async (req
     const previous = await Device.findOne({ hostname: req.params.hostname }).lean();
     if (!previous) throw new ApiError(404, "Device not found");
 
-    const device = await Device.findOneAndUpdate(
-      { hostname: req.params.hostname },
-      { assignedUserId: userId || null },
-      { returnDocument: "after" }
-    );
+    // Reassigning a device also re-attributes all of its historical events, so
+    // both writes happen in one transaction: a crash between them must never
+    // leave the device pointing at a new owner while its past events still
+    // show the previous one (or vice versa). Requires a replica set, which is
+    // how this app's MongoDB Atlas connection string is always provisioned
+    // (see MONGODB_URI in .env.example), even on the free tier.
+    const session = await mongoose.startSession();
+    let device;
+    try {
+      await session.withTransaction(async () => {
+        device = await Device.findOneAndUpdate(
+          { hostname: req.params.hostname },
+          { assignedUserId: userId || null },
+          { returnDocument: "after", session }
+        );
+        await ActivityEvent.updateMany(
+          { hostname: req.params.hostname },
+          { userId: userId || null },
+          { session }
+        );
+      });
+    } finally {
+      await session.endSession();
+    }
 
-    await ActivityEvent.updateMany({ hostname: req.params.hostname }, { userId: userId || null });
     recordAudit({
       userId: req.auth.id,
       action: userId ? "device.assign" : "device.unassign",

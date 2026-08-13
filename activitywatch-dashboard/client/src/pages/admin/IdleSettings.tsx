@@ -1,9 +1,21 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError } from "../../lib/api";
 import { useApi } from "../../lib/useApi";
-import { formatDateTime } from "../../lib/format";
-import type { IdleConfig, IdleConfigResponse } from "../../lib/types";
-import { PageHeader, SectionCard, Spinner, ErrorBanner, SuccessBanner, Badge } from "../../components/ui";
+import { formatDateTime, formatDuration } from "../../lib/format";
+import type { ActivityState, IdleConfig, IdleConfigResponse } from "../../lib/types";
+import {
+  PageHeader,
+  SectionCard,
+  ErrorBanner,
+  SuccessBanner,
+  Badge,
+  CardSkeleton,
+  Switch,
+  InfoTooltip,
+  type BadgeTone,
+} from "../../components/ui";
+import { ACTIVITY_STATES, ActivityBadge, isWorkingState } from "../../components/ActivityBadge";
+import { Icon } from "../../components/icons";
 
 type NumericField =
   | "passiveThresholdSeconds"
@@ -25,52 +37,36 @@ const NUMERIC_FIELDS: Array<{ field: NumericField; label: string; min: number; m
     label: "Passive threshold",
     min: 30,
     max: 3600,
-    help: "Seconds without keyboard or mouse input before a device moves from Working to Possibly idle. Short inactivity such as reading still counts as working time.",
+    help: "No input for this long moves a device from Working to Possibly idle. Still counted as working time.",
   },
   {
     field: "idleTimeoutSeconds",
     label: "Idle timeout",
     min: 60,
     max: 7200,
-    help: "Seconds without input before the activity check appears. Must be longer than the passive threshold. Reaching it inside a meeting or a reading app keeps the person in passive work instead.",
+    help: "No input for this long triggers the activity check. Must be greater than the passive threshold.",
   },
   {
     field: "popupCountdownSeconds",
-    label: "Activity check countdown",
+    label: "Check countdown",
     min: 10,
     max: 600,
-    help: "How long the employee has to answer the activity check. No answer records the time as confirmed idle.",
+    help: "Time to answer the activity check. No answer within this window records confirmed idle.",
   },
   {
     field: "offlineThresholdSeconds",
     label: "Offline threshold",
     min: 60,
     max: 3600,
-    help: "Seconds without a heartbeat before a device counts as offline. Offline time is untracked: it is never recorded as idle or as working time.",
+    help: "No heartbeat for this long marks a device offline. Offline time is untracked, never idle or working.",
   },
 ];
 
 const LIST_FIELDS: Array<{ field: ListField; label: string; help: string }> = [
-  {
-    field: "meetingApps",
-    label: "Meeting apps",
-    help: "Compared against the foreground application name. Time in these apps is recorded as a meeting and counts as working time.",
-  },
-  {
-    field: "meetingTitles",
-    label: "Meeting titles or URLs",
-    help: "Compared against the window title or browser URL, for calls that run in a browser tab.",
-  },
-  {
-    field: "readingApps",
-    label: "Reading apps",
-    help: "Compared against the foreground application name. Reaching the idle timeout in these apps keeps the person in passive work.",
-  },
-  {
-    field: "readingTitles",
-    label: "Reading titles or URLs",
-    help: "Compared against the window title or browser URL, for documents and reviews opened in a browser.",
-  },
+  { field: "meetingApps", label: "Apps", help: "Matched against the foreground application name." },
+  { field: "meetingTitles", label: "Titles / URLs", help: "Matched against the window title or browser URL." },
+  { field: "readingApps", label: "Apps", help: "Matched against the foreground application name." },
+  { field: "readingTitles", label: "Titles / URLs", help: "Matched against the window title or browser URL." },
 ];
 
 function toFieldValues(config: IdleConfig): FieldValues {
@@ -96,13 +92,14 @@ function parseMatchers(value: string): string[] {
 function minutesHint(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 60) return "";
   const minutes = seconds / 60;
-  return `${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)} min`;
+  return `${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)}m`;
 }
 
 // Mirrors the server-side validation so an invalid policy never leaves the browser.
 function validate(
   values: FieldValues,
-  popupEnabled: boolean
+  popupEnabled: boolean,
+  allowUserQuit: boolean
 ): { errors: FieldErrors; patch: Partial<IdleConfig> } {
   const errors: FieldErrors = {};
   const numbers: Partial<Record<NumericField, number>> = {};
@@ -139,18 +136,24 @@ function validate(
     lists[field] = matchers;
   }
 
-  return { errors, patch: { ...numbers, ...lists, popupEnabled } };
+  return { errors, patch: { ...numbers, ...lists, popupEnabled, allowUserQuit } };
+}
+
+function stateCaption(state: ActivityState): string {
+  if (state === "offline") return "untracked";
+  return isWorkingState(state) ? "working" : "deducted";
 }
 
 export function IdleSettings() {
   const { data, loading, error } = useApi<IdleConfigResponse>(
-    () => api.get<IdleConfigResponse>("/api/config/idle"),
+    (signal) => api.get<IdleConfigResponse>("/api/config/idle", undefined, signal),
     []
   );
 
   const [config, setConfig] = useState<IdleConfig | null>(null);
   const [values, setValues] = useState<FieldValues | null>(null);
   const [popupEnabled, setPopupEnabled] = useState(true);
+  const [allowUserQuit, setAllowUserQuit] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [saveError, setSaveError] = useState("");
   const [message, setMessage] = useState("");
@@ -161,6 +164,7 @@ export function IdleSettings() {
     setConfig(data.config);
     setValues(toFieldValues(data.config));
     setPopupEnabled(data.config.popupEnabled);
+    setAllowUserQuit(data.config.allowUserQuit);
   }, [data]);
 
   function editField(field: NumericField | ListField, value: string) {
@@ -168,9 +172,14 @@ export function IdleSettings() {
     setMessage("");
   }
 
+  function setMatchers(field: ListField, entries: string[]) {
+    editField(field, entries.join("\n"));
+  }
+
   function loadFrom(source: IdleConfig, note: string) {
     setValues(toFieldValues(source));
     setPopupEnabled(source.popupEnabled);
+    setAllowUserQuit(source.allowUserQuit);
     setFieldErrors({});
     setSaveError("");
     setMessage(note);
@@ -180,7 +189,7 @@ export function IdleSettings() {
     event.preventDefault();
     if (!values) return;
 
-    const { errors, patch } = validate(values, popupEnabled);
+    const { errors, patch } = validate(values, popupEnabled, allowUserQuit);
     setFieldErrors(errors);
     setMessage("");
     if (Object.keys(errors).length) {
@@ -195,6 +204,7 @@ export function IdleSettings() {
       setConfig(result.config);
       setValues(toFieldValues(result.config));
       setPopupEnabled(result.config.popupEnabled);
+      setAllowUserQuit(result.config.allowUserQuit);
       setMessage("Idle policy saved. Devices pick it up on their next heartbeat.");
     } catch (err) {
       setSaveError(err instanceof ApiError ? err.message : "Could not save the idle policy");
@@ -205,13 +215,10 @@ export function IdleSettings() {
 
   return (
     <div>
-      <PageHeader
-        title="Idle policy"
-        subtitle="Thresholds and matchers that decide when time counts as work, idle or a break"
-      >
+      <PageHeader title="Idle Policy" subtitle="Thresholds and matchers that classify working, idle and break time.">
         {config && (
           <Badge tone={config.isDefault ? "warning" : "success"}>
-            {config.isDefault ? "using shipping defaults" : `saved ${formatDateTime(config.updatedAt)}`}
+            {config.isDefault ? "Default policy" : `Saved ${formatDateTime(config.updatedAt)}`}
           </Badge>
         )}
       </PageHeader>
@@ -220,11 +227,35 @@ export function IdleSettings() {
       <SuccessBanner message={message} />
 
       {loading && !data ? (
-        <Spinner />
+        <div className="card">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <CardSkeleton key={i} />
+            ))}
+          </div>
+        </div>
       ) : (
         data &&
         values && (
           <form onSubmit={submit} className="flex flex-col gap-5">
+            <SectionCard title="Policy overview">
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-wrap gap-2">
+                  {ACTIVITY_STATES.map((state) => (
+                    <div
+                      key={state}
+                      className="flex items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel-2)] px-2.5 py-1.5"
+                    >
+                      <ActivityBadge state={state} />
+                      <span className="text-[11px] text-[var(--color-muted)]">{stateCaption(state)}</span>
+                    </div>
+                  ))}
+                </div>
+
+                <PolicyFlow values={values} />
+              </div>
+            </SectionCard>
+
             <SectionCard
               title="Thresholds"
               action={
@@ -237,87 +268,109 @@ export function IdleSettings() {
                 </button>
               }
             >
-              <p className="mb-4 text-sm text-[var(--color-muted)]">
-                Inactivity is graded rather than treated as a single state. After the passive threshold a device
-                is Possibly idle but still counted as working. At the idle timeout the desktop agent asks whether
-                the person is still working; no answer within the countdown turns that time into confirmed idle,
-                which together with breaks is the only time deducted from working time. A device that stops
-                sending heartbeats for longer than the offline threshold is untracked rather than idle.
-              </p>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {NUMERIC_FIELDS.map(({ field, label, min, max, help }) => (
-                  <label key={field} className="flex flex-col gap-1.5 text-sm">
-                    <span className="font-medium">
-                      {label} <span className="font-normal text-[var(--color-muted)]">(seconds)</span>
-                    </span>
-                    <input
-                      className="input"
-                      type="number"
-                      min={min}
-                      max={max}
-                      step={1}
-                      value={values[field]}
-                      onChange={(e) => editField(field, e.target.value)}
-                    />
-                    <span className="text-xs text-[var(--color-muted)]">
-                      {help} Allowed {min}–{max}s. Default {data.defaults[field]}s.
-                      {minutesHint(Number(values[field])) ? ` You entered ${minutesHint(Number(values[field]))}.` : ""}
-                    </span>
-                    {fieldErrors[field] && <span className="text-xs text-red-600">{fieldErrors[field]}</span>}
-                  </label>
+                  <div key={field} className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-sm font-medium">
+                        {label}
+                        <InfoTooltip text={help} />
+                      </span>
+                      <span className="text-[11px] text-[var(--color-muted)]">
+                        {min}–{max}s · default {data.defaults[field]}s
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <input
+                        className="input pr-10"
+                        type="number"
+                        min={min}
+                        max={max}
+                        step={1}
+                        value={values[field]}
+                        onChange={(e) => editField(field, e.target.value)}
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[var(--color-muted)]">
+                        sec
+                      </span>
+                    </div>
+                    <div className="flex min-h-[16px] items-center justify-between text-xs">
+                      <span className="text-[var(--color-muted)]">
+                        {minutesHint(Number(values[field])) && `≈ ${minutesHint(Number(values[field]))}`}
+                      </span>
+                      {fieldErrors[field] && (
+                        <span className="text-error-600 dark:text-error-400">{fieldErrors[field]}</span>
+                      )}
+                    </div>
+                  </div>
                 ))}
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel-2)] p-3">
-                <div>
-                  <p className="text-sm font-medium">Activity check popup</p>
-                  <p className="text-xs text-[var(--color-muted)]">
-                    When enabled, employees are asked whether they are still working before idle time is
-                    confirmed. When disabled, reaching the idle timeout records confirmed idle straight away.
-                    Default {data.defaults.popupEnabled ? "enabled" : "disabled"}.
-                  </p>
-                </div>
-                <label className="flex shrink-0 items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 accent-[var(--color-brand)]"
-                    checked={popupEnabled}
-                    onChange={(e) => {
-                      setPopupEnabled(e.target.checked);
-                      setMessage("");
-                    }}
+                <span className="flex items-center gap-1.5 text-sm font-medium">
+                  Activity check popup
+                  <InfoTooltip
+                    text={`When on, employees are asked if they're still working before idle is confirmed. When off, the idle timeout confirms idle immediately. Default: ${data.defaults.popupEnabled ? "enabled" : "disabled"}.`}
                   />
-                  {popupEnabled ? "Enabled" : "Disabled"}
-                </label>
+                </span>
+                <Switch
+                  checked={popupEnabled}
+                  onChange={(v) => {
+                    setPopupEnabled(v);
+                    setMessage("");
+                  }}
+                  label={popupEnabled ? "Enabled" : "Disabled"}
+                />
               </div>
             </SectionCard>
 
-            <SectionCard title="Meeting & reading matchers">
-              <p className="mb-4 text-sm text-[var(--color-muted)]">
-                One matcher per line; blank lines are dropped and entries are trimmed. Each matcher is a
-                case-insensitive substring match: app lists are compared against the foreground application
-                name, title lists against the window title or browser URL. Meetings count as working time, and
-                reading matchers keep long stretches without input classified as passive work.
-              </p>
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {LIST_FIELDS.map(({ field, label, help }) => (
-                  <label key={field} className="flex flex-col gap-1.5 text-sm">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="font-medium">{label}</span>
-                      <span className="text-xs text-[var(--color-muted)]">
-                        {parseMatchers(values[field]).length} of {MAX_MATCHERS} · default{" "}
-                        {data.defaults[field].length}
-                      </span>
-                    </span>
-                    <textarea
-                      className="input min-h-[160px] font-mono text-xs"
-                      value={values[field]}
-                      onChange={(e) => editField(field, e.target.value)}
-                    />
-                    <span className="text-xs text-[var(--color-muted)]">{help}</span>
-                    {fieldErrors[field] && <span className="text-xs text-red-600">{fieldErrors[field]}</span>}
-                  </label>
-                ))}
+            <SectionCard title="Desktop agent">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel-2)] p-3">
+                <span className="flex items-center gap-1.5 text-sm font-medium">
+                  Allow Quit Sterlings Agent
+                  <InfoTooltip
+                    text={`When on, employees see "Quit Sterlings Agent" in the SW menu bar item and can stop tracking until their next login. When off, the option is hidden (recommended for strict deployments). Default: ${data.defaults.allowUserQuit ? "allowed" : "hidden"}.`}
+                  />
+                </span>
+                <Switch
+                  checked={allowUserQuit}
+                  onChange={(v) => {
+                    setAllowUserQuit(v);
+                    setMessage("");
+                  }}
+                  label={allowUserQuit ? "Allowed" : "Hidden"}
+                />
+              </div>
+            </SectionCard>
+
+            <SectionCard
+              title="Meeting & reading matchers"
+              action={<span className="text-xs text-[var(--color-muted)]">case-insensitive substring match</span>}
+            >
+              <div className="flex flex-col gap-5">
+                <MatcherGroup
+                  tone="accent"
+                  label="Meeting"
+                  tooltip="Matches are recorded as a meeting and always count as working time."
+                  appsField="meetingApps"
+                  titlesField="meetingTitles"
+                  values={values}
+                  fieldErrors={fieldErrors}
+                  defaults={data.defaults}
+                  onChange={setMatchers}
+                />
+                <div className="border-t border-[var(--color-border)]" />
+                <MatcherGroup
+                  tone="info"
+                  label="Reading"
+                  tooltip="Reaching the idle timeout in a match keeps the person in passive work instead of idle."
+                  appsField="readingApps"
+                  titlesField="readingTitles"
+                  values={values}
+                  fieldErrors={fieldErrors}
+                  defaults={data.defaults}
+                  onChange={setMatchers}
+                />
               </div>
             </SectionCard>
 
@@ -334,14 +387,183 @@ export function IdleSettings() {
                 Discard changes
               </button>
               <span className="text-xs text-[var(--color-muted)]">
-                {config?.isDefault
-                  ? "No policy has been saved yet, so devices are running the shipping defaults."
-                  : `Last changed ${formatDateTime(config?.updatedAt)}.`}
+                {config?.isDefault ? "Running shipping defaults." : `Last changed ${formatDateTime(config?.updatedAt)}.`}
               </span>
             </div>
           </form>
         )
       )}
+    </div>
+  );
+}
+
+// Turns the numeric thresholds into a compact, live-updating timeline instead of a
+// paragraph: this is the order the desktop agent actually evaluates them in.
+function PolicyFlow({ values }: { values: FieldValues }) {
+  const passive = Number(values.passiveThresholdSeconds) || 0;
+  const idle = Number(values.idleTimeoutSeconds) || 0;
+  const countdown = Number(values.popupCountdownSeconds) || 0;
+  const offline = Number(values.offlineThresholdSeconds) || 0;
+
+  const steps: Array<{ label: string; tone: BadgeTone; caption: string }> = [
+    { label: "Active", tone: "success", caption: "input detected" },
+    { label: "Possibly idle", tone: "warning", caption: `after ${formatDuration(passive)}` },
+    { label: "Activity check", tone: "info", caption: `at ${formatDuration(idle)} total` },
+    { label: "Confirmed idle", tone: "danger", caption: `no answer in ${formatDuration(countdown)}` },
+  ];
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-[var(--color-border)] pt-4">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {steps.map((step, i) => (
+          <div key={step.label} className="flex items-center gap-1.5">
+            <div className="flex flex-col items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel-2)] px-3 py-2 text-center">
+              <Badge tone={step.tone}>{step.label}</Badge>
+              <span className="text-[11px] text-[var(--color-muted)]">{step.caption}</span>
+            </div>
+            {i < steps.length - 1 && <Icon name="chevronRight" className="h-4 w-4 shrink-0 text-[var(--color-muted)]" />}
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-2 text-xs">
+        <span className="tag">
+          Meeting match → <span className="font-medium text-[var(--color-ink)]">Meeting</span> (working)
+        </span>
+        <span className="tag">
+          Reading match → <span className="font-medium text-[var(--color-ink)]">Passive work</span> (working)
+        </span>
+        <span className="tag">
+          No heartbeat {formatDuration(offline)} → <span className="font-medium text-[var(--color-ink)]">Offline</span>{" "}
+          (untracked)
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function MatcherGroup({
+  tone,
+  label,
+  tooltip,
+  appsField,
+  titlesField,
+  values,
+  fieldErrors,
+  defaults,
+  onChange,
+}: {
+  tone: BadgeTone;
+  label: string;
+  tooltip: string;
+  appsField: ListField;
+  titlesField: ListField;
+  values: FieldValues;
+  fieldErrors: FieldErrors;
+  defaults: IdleConfig;
+  onChange: (field: ListField, entries: string[]) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-1.5">
+        <Badge tone={tone}>{label}</Badge>
+        <InfoTooltip text={tooltip} />
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {([appsField, titlesField] as ListField[]).map((field) => {
+          const meta = LIST_FIELDS.find((f) => f.field === field)!;
+          return (
+            <div key={field} className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-sm font-medium">
+                  {meta.label}
+                  <InfoTooltip text={meta.help} />
+                </span>
+                <span className="text-[11px] text-[var(--color-muted)]">
+                  {parseMatchers(values[field]).length}/{MAX_MATCHERS} · default {defaults[field].length}
+                </span>
+              </div>
+              <MatcherList
+                entries={parseMatchers(values[field])}
+                onChange={(entries) => onChange(field, entries)}
+                placeholder={`Add ${meta.label.toLowerCase()}…`}
+              />
+              {fieldErrors[field] && (
+                <span className="text-xs text-error-600 dark:text-error-400">{fieldErrors[field]}</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Compact chip editor. Reads/writes the same newline-separated matcher list the form
+// already validates and submits, so no change to the underlying data shape.
+function MatcherList({
+  entries,
+  onChange,
+  placeholder,
+}: {
+  entries: string[];
+  onChange: (entries: string[]) => void;
+  placeholder: string;
+}) {
+  const [draft, setDraft] = useState("");
+
+  function commit() {
+    const additions = draft
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!additions.length) return;
+    onChange(Array.from(new Set([...entries, ...additions])));
+    setDraft("");
+  }
+
+  function remove(entry: string) {
+    onChange(entries.filter((e) => e !== entry));
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-[42px] flex-wrap gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] p-2">
+        {entries.length === 0 && <span className="px-1 py-0.5 text-xs text-[var(--color-muted)]">No matchers yet</span>}
+        {entries.map((entry) => (
+          <span
+            key={entry}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-panel-2)] px-2 py-0.5 text-xs"
+          >
+            <span className="max-w-[160px] truncate">{entry}</span>
+            <button
+              type="button"
+              onClick={() => remove(entry)}
+              className="text-[var(--color-muted)] hover:text-error-600 dark:hover:text-error-400"
+              aria-label={`Remove ${entry}`}
+            >
+              <Icon name="close" className="h-3 w-3" />
+            </button>
+          </span>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <textarea
+          className="input !py-1.5 text-xs"
+          rows={1}
+          placeholder={`${placeholder} (paste a list, one per line, or comma-separated)`}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            }
+          }}
+        />
+        <button type="button" className="btn-ghost !px-3 !py-1.5 text-xs" onClick={commit}>
+          Add
+        </button>
+      </div>
     </div>
   );
 }

@@ -3,8 +3,12 @@
 ;
 ; Usage (from repo root, after packaging):
 ;   set AW_VERSION=0.14.0
-;   set BACKEND_URL=http://208.110.71.151/api/events/ingest
+;   set BACKEND_URL=https://your-domain.example.com/api/events/ingest
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" scripts\enterprise\sterlingsworks-setup.iss
+;
+; BACKEND_URL is required — there is no built-in default. This intentionally
+; fails the build instead of silently shipping installers pointed at a
+; hardcoded/insecure endpoint.
 
 #define MyAppName "Sterlings Works Agent"
 #define MyAppVersion GetEnv('AW_VERSION')
@@ -12,13 +16,16 @@
   #define MyAppVersion "0.14.0"
 #endif
 #define MyAppPublisher "Sterlings Works"
-#define MyAppURL "http://208.110.71.151"
+#define MyAppURL GetEnv('SUPPORT_URL')
+#if MyAppURL == ""
+  #define MyAppURL "https://example.com"
+#endif
 #define MyAppExeName "aw-qt.exe"
 #define RootDir "..\.."
 #define DistDir "..\..\dist"
 #define BackendUrl GetEnv('BACKEND_URL')
 #if BackendUrl == ""
-  #define BackendUrl "http://208.110.71.151/api/events/ingest"
+  #error "BACKEND_URL environment variable is required and was not set. Set it to your HTTPS ingest endpoint before running ISCC, e.g. set BACKEND_URL=https://your-domain.example.com/api/events/ingest"
 #endif
 
 #pragma verboselevel 9

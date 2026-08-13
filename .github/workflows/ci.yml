@@ -1,0 +1,85 @@
+# CI for the custom Sterlings Works code (dashboard server/client + desktop
+# idle agent). Separate from enterprise-windows.yml, which only packages the
+# Windows installer and does not run any checks.
+
+name: CI
+
+on:
+  pull_request:
+    paths:
+      - "activitywatch-dashboard/**"
+      - "enterprise-agent/**"
+      - ".github/workflows/ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "activitywatch-dashboard/**"
+      - "enterprise-agent/**"
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  server-test:
+    name: Server tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: activitywatch-dashboard/server
+    env:
+      # Unit tests only import modules that read config at import time (jwt,
+      # rate limits, etc.) — they never open a real connection — so a
+      # syntactically valid placeholder is enough to satisfy env.js's
+      # fail-fast required("MONGODB_URI") check.
+      MONGODB_URI: mongodb://127.0.0.1:27017/ci-placeholder
+      JWT_SECRET: ci-test-secret-not-for-production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: activitywatch-dashboard/server/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+
+  client-check:
+    name: Client typecheck + build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: activitywatch-dashboard/client
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: activitywatch-dashboard/client/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  agent-check:
+    name: Enterprise agent smoke check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # sterlings_idle_agent has no pyproject.toml/requirements.txt and no
+      # pytest suite today, so there is no real "test" command to run here.
+      # compileall is a genuine (not invented) stdlib check: it parses and
+      # byte-compiles every module, catching syntax errors without needing
+      # platform-only dependencies (pywin32, pyobjc, etc.) to be installed.
+      - name: Byte-compile sterlings_idle_agent (no test suite exists yet)
+        run: python -m compileall -q enterprise-agent/sterlings_idle_agent enterprise-agent/windows_entry.py

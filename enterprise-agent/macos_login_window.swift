@@ -39,8 +39,12 @@ let apiBase: String = {
     return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
 }()
 let windowTitle = payloadString("title", "Sterlings Works")
-let allowRegister = payloadBool("allowRegister", false)
-let requireCompanyCode = payloadBool("requireCompanyCode", false)
+// Initial values only. The window paints immediately with these (both default
+// to false, i.e. no Register footer) rather than waiting on a network round
+// trip; LoginController.loadSignupPolicy() fetches the real values right after
+// the window is shown and re-renders once they resolve.
+let initialAllowRegister = payloadBool("allowRegister", false)
+let initialRequireCompanyCode = payloadBool("requireCompanyCode", false)
 let requestTimeout = (payload["timeout"] as? Double) ?? 20
 
 // MARK: - Style
@@ -248,6 +252,133 @@ func linkButton(_ text: String, color: NSColor, bold: Bool, target: AnyObject, a
     return button
 }
 
+enum ToastKind {
+    case error
+    case success
+    case info
+
+    var accent: NSColor {
+        switch self {
+        case .error: return colorDanger
+        case .success: return colorSuccess
+        case .info: return colorBrand
+        }
+    }
+
+    var background: NSColor {
+        switch self {
+        case .error: return hexColor(0xFE_F3F2)
+        case .success: return hexColor(0xEC_FDF3)
+        case .info: return hexColor(0xEE_F4FF)
+        }
+    }
+
+    var border: NSColor {
+        switch self {
+        case .error: return hexColor(0xFE_CDCA)
+        case .success: return hexColor(0xAB_EFC6)
+        case .info: return hexColor(0xBF_DBFE)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .error: return "Something went wrong"
+        case .success: return "Success"
+        case .info: return "Notice"
+        }
+    }
+}
+
+/// Floating toast that slides in under the titlebar for login/register feedback.
+final class ToastView: NSView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let messageLabel = NSTextField(labelWithString: "")
+    private let iconLabel = NSTextField(labelWithString: "")
+    private var hideWorkItem: DispatchWorkItem?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+        isHidden = true
+        alphaValue = 0
+
+        iconLabel.font = .systemFont(ofSize: 14, weight: .bold)
+        iconLabel.alignment = .center
+
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.textColor = colorInk
+
+        messageLabel.font = .systemFont(ofSize: 12)
+        messageLabel.textColor = colorMuted
+        messageLabel.maximumNumberOfLines = 4
+        messageLabel.lineBreakMode = .byWordWrapping
+        messageLabel.cell?.wraps = true
+
+        let textStack = NSStackView(views: [titleLabel, messageLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+
+        let row = NSStackView(views: [iconLabel, textStack])
+        row.orientation = .horizontal
+        row.alignment = .top
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        iconLabel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            iconLabel.widthAnchor.constraint(equalToConstant: 18),
+        ])
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(dismissNow))
+        addGestureRecognizer(click)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func present(_ message: String, kind: ToastKind, autoHideAfter seconds: TimeInterval = 4.5) {
+        hideWorkItem?.cancel()
+        titleLabel.stringValue = kind.title
+        messageLabel.stringValue = message
+        messageLabel.preferredMaxLayoutWidth = contentWidth - (outerPadding * 2) - 54
+        iconLabel.stringValue = kind == .success ? "✓" : (kind == .info ? "ℹ" : "!")
+        iconLabel.textColor = kind.accent
+        titleLabel.textColor = kind.accent
+        layer?.backgroundColor = kind.background.cgColor
+        layer?.borderColor = kind.border.cgColor
+
+        isHidden = false
+        alphaValue = 0
+        animator().alphaValue = 1
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.dismissNow()
+        }
+        hideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    @objc func dismissNow() {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.2
+            animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            self?.isHidden = true
+        })
+    }
+}
+
 // MARK: - Controller
 
 final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
@@ -256,7 +387,6 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private let cardStack = NSStackView()
 
     private let heading = NSTextField(labelWithString: "Sign in")
-    private let banner = NSTextField(labelWithString: "")
     private let nameRow = FieldRow(caption: "Full name", placeholder: "Your name")
     private let emailRow = FieldRow(caption: "Email", placeholder: "you@company.com")
     private let passwordRow = FieldRow(caption: "Password", secure: true, placeholder: "Password")
@@ -268,9 +398,18 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private var footerAction = NSButton()
     private let optionsRow = NSStackView()
     private let footerRow = NSStackView()
+    private let toast = ToastView()
 
     private var registering = false
     private var emitted = false
+
+    // Signup policy starts as whatever the caller already knew (usually
+    // nothing, for the common native-window path) and is resolved
+    // asynchronously by loadSignupPolicy() after the window is already on
+    // screen, so first paint never depends on this network call.
+    private var allowRegister: Bool
+    private var requireCompanyCode: Bool
+    private var policyResolved = false
 
     override init() {
         window = NSWindow(
@@ -280,6 +419,8 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
             defer: false
         )
         submitButton = GradientButton(title: "Sign in")
+        allowRegister = initialAllowRegister
+        requireCompanyCode = initialRequireCompanyCode
         super.init()
 
         submitButton.target = self
@@ -298,7 +439,7 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
 
         build()
         render()
-        applyInitialBanner()
+        applyInitialToast()
     }
 
     // MARK: Layout
@@ -319,12 +460,19 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         outer.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(outer)
 
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(toast)
+
         NSLayoutConstraint.activate([
             outer.topAnchor.constraint(equalTo: root.topAnchor, constant: titlebarInset),
             outer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: outerPadding),
             outer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -outerPadding),
             card.widthAnchor.constraint(equalTo: outer.widthAnchor),
             header.widthAnchor.constraint(equalTo: outer.widthAnchor),
+
+            toast.topAnchor.constraint(equalTo: root.topAnchor, constant: titlebarInset),
+            toast.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: outerPadding),
+            toast.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -outerPadding),
         ])
     }
 
@@ -387,12 +535,6 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         heading.font = .systemFont(ofSize: 16, weight: .semibold)
         heading.textColor = colorInk
 
-        banner.font = .systemFont(ofSize: 12)
-        banner.textColor = colorDanger
-        banner.maximumNumberOfLines = 3
-        banner.lineBreakMode = .byWordWrapping
-        banner.preferredMaxLayoutWidth = contentWidth - (outerPadding * 2) - 40
-
         rememberBox.state = .on
         rememberBox.attributedTitle = NSAttributedString(
             string: "Remember Me",
@@ -430,7 +572,7 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
             cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
         ])
 
-        for view in [heading, banner, nameRow, emailRow, passwordRow, codeRow, optionsRow, submitButton, footerRow] {
+        for view in [heading, nameRow, emailRow, passwordRow, codeRow, optionsRow, submitButton, footerRow] {
             cardStack.addView(view, in: .top)
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
@@ -446,21 +588,31 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private func render() {
         nameRow.isHidden = !registering
         codeRow.isHidden = !(registering && requireCompanyCode)
-        footerRow.isHidden = !allowRegister
         // Resetting a password only makes sense for an account that already exists.
         forgotButton.isHidden = registering
-        banner.isHidden = banner.stringValue.isEmpty
 
         heading.stringValue = registering ? "Create your account" : "Sign in"
         submitButton.setTitle(registering ? "Create account" : "Sign in")
-        footerText.stringValue = registering ? "Already have an account?" : "Don't have an account?"
-        footerAction.attributedTitle = NSAttributedString(
-            string: registering ? "SIGN IN" : "REGISTER",
-            attributes: [
-                .foregroundColor: colorBrand,
-                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            ]
-        )
+
+        if !policyResolved && !registering {
+            // Signup policy hasn't come back yet: say so instead of just
+            // omitting the row, so the window doesn't look unfinished while
+            // the async fetch is still in flight.
+            footerRow.isHidden = false
+            footerText.stringValue = "Checking sign-up options…"
+            footerAction.isHidden = true
+        } else {
+            footerRow.isHidden = !allowRegister
+            footerAction.isHidden = false
+            footerText.stringValue = registering ? "Already have an account?" : "Don't have an account?"
+            footerAction.attributedTitle = NSAttributedString(
+                string: registering ? "SIGN IN" : "REGISTER",
+                attributes: [
+                    .foregroundColor: colorBrand,
+                    .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                ]
+            )
+        }
 
         window.layoutIfNeeded()
         let height = cardStack.fittingSize.height + 40 + 44 + titlebarInset + (outerPadding * 2) + 20
@@ -468,40 +620,115 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         window.makeFirstResponder((registering ? nameRow : emailRow).field)
     }
 
-    private func applyInitialBanner() {
+    private func applyInitialToast() {
         emailRow.field.stringValue = payloadString("email")
         if !payloadString("error").isEmpty {
-            show(payloadString("error"), tone: colorDanger)
+            showToast(payloadString("error"), kind: .error)
         } else if !payloadString("notice").isEmpty {
-            show(payloadString("notice"), tone: colorSuccess)
+            showToast(payloadString("notice"), kind: .success)
         }
     }
 
     func present() {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        loadSignupPolicy()
     }
 
-    private func show(_ message: String, tone: NSColor) {
-        banner.textColor = tone
-        banner.stringValue = message
-        banner.isHidden = message.isEmpty
-        window.layoutIfNeeded()
+    /// Fetches /api/agent/config in the background, after the window is
+    /// already visible, so the Register footer resolves without ever
+    /// blocking first paint. Fails soft: if the request errors out or times
+    /// out, the footer just stays hidden, same as a "no signup" answer.
+    private func loadSignupPolicy() {
+        guard let url = URL(string: apiBase + "/api/agent/config"), !apiBase.isEmpty else {
+            policyResolved = true
+            render()
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = requestTimeout
+
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            var resolvedAllowRegister = false
+            var resolvedRequireCompanyCode = false
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if error == nil, (200..<300).contains(status), let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                resolvedAllowRegister = (json["signupEnabled"] as? Bool) ?? false
+                resolvedRequireCompanyCode = (json["requireCompanyCode"] as? Bool) ?? false
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.allowRegister = resolvedAllowRegister
+                self.requireCompanyCode = resolvedRequireCompanyCode
+                self.policyResolved = true
+                self.render()
+            }
+        }.resume()
+    }
+
+    private func showToast(_ message: String, kind: ToastKind) {
+        guard !message.isEmpty else {
+            toast.dismissNow()
+            return
+        }
+        toast.present(message, kind: kind)
+        // Keep the toast above the card while still allowing clicks on fields.
+        if let root = window.contentView {
+            root.addSubview(toast, positioned: .above, relativeTo: nil)
+        }
+    }
+
+    private func friendlyStatusMessage(status: Int, serverDetail: String?, errorCode: String? = nil) -> String {
+        if let serverDetail = serverDetail?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !serverDetail.isEmpty {
+            return serverDetail
+        }
+        if let errorCode = errorCode {
+            switch errorCode {
+            case "USER_ALREADY_LOGGED_IN":
+                return "You are already logged in on another device. Please log out from that device first."
+            case "DEVICE_SESSION_ACTIVE":
+                return "Another employee is signed in on this device. Please sign out from that device first."
+            default:
+                break
+            }
+        }
+        switch status {
+        case 0:
+            return "Cannot reach the Sterlings server. Check your internet connection and try again."
+        case 400:
+            return "Please check your details and try again."
+        case 401:
+            return "Incorrect email or password."
+        case 403:
+            return "This account is not allowed to sign in yet. Ask your administrator for access."
+        case 404:
+            return "No account was found for that email."
+        case 409:
+            return "This request could not be completed because of a conflict. Please try again."
+        case 429:
+            return "Too many attempts. Please wait a moment and try again."
+        case 500...599:
+            return "The Sterlings server had a problem. Please try again in a moment."
+        default:
+            return "Sign in failed (HTTP \(status)). Please try again."
+        }
     }
 
     // MARK: Actions
 
     @objc private func toggleMode() {
         registering.toggle()
-        banner.stringValue = ""
+        toast.dismissNow()
         render()
     }
 
     @objc private func forgotPassword() {
         let alert = NSAlert()
-        alert.messageText = "Reset your password"
-        alert.informativeText =
-            "Ask your administrator to reset it from the Sterlings dashboard, then sign in again."
+        alert.messageText = "Forgot password"
+        alert.informativeText = "Forgot password will be available soon."
         alert.alertStyle = .informational
         alert.beginSheetModal(for: window, completionHandler: nil)
     }
@@ -512,7 +739,7 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         let email = emailRow.value
         let password = passwordRow.rawValue
         guard !email.isEmpty, !password.isEmpty else {
-            return show("Email and password are required.", tone: colorDanger)
+            return showToast("Email and password are required.", kind: .error)
         }
 
         var body: [String: Any] = [
@@ -527,20 +754,20 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
 
         if registering {
             guard !nameRow.value.isEmpty else {
-                return show("Please enter your full name.", tone: colorDanger)
+                return showToast("Please enter your full name.", kind: .error)
             }
             guard password.count >= 8 else {
-                return show("Password must be at least 8 characters.", tone: colorDanger)
+                return showToast("Password must be at least 8 characters.", kind: .error)
             }
             if requireCompanyCode && codeRow.value.isEmpty {
-                return show("A company code is required to register.", tone: colorDanger)
+                return showToast("A company code is required to register.", kind: .error)
             }
             path = "/api/agent/register"
             body["name"] = nameRow.value
             if !codeRow.value.isEmpty { body["companyCode"] = codeRow.value }
         }
 
-        show("", tone: colorDanger)
+        toast.dismissNow()
         submitButton.busy = true
         post(path: path, body: body) { [weak self] status, json, transportError in
             guard let self = self else { return }
@@ -551,20 +778,28 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
 
     private func handle(status: Int, json: [String: Any]?, transportError: String?) {
         if let transportError = transportError {
-            return show("Cannot reach the Sterlings server: \(transportError)", tone: colorDanger)
+            return showToast(
+                "Cannot reach the Sterlings server. Check your connection and try again. (\(transportError))",
+                kind: .error
+            )
         }
 
         // Registration that needs an admin to enable the account.
         if status == 202, let message = json?["message"] as? String {
             registering = false
             render()
-            return show(message, tone: colorSuccess)
+            return showToast(message, kind: .success)
         }
 
         guard (200..<300).contains(status), let json = json else {
-            let detail = (json?["error"] as? String)
-                ?? (status == 401 ? "Incorrect email or password." : "Request failed (HTTP \(status)).")
-            return show(detail, tone: colorDanger)
+            let details = json?["details"] as? [String: Any]
+            let errorCode = details?["code"] as? String
+            let detail = friendlyStatusMessage(
+                status: status,
+                serverDetail: json?["error"] as? String,
+                errorCode: errorCode
+            )
+            return showToast(detail, kind: .error)
         }
 
         var result = json

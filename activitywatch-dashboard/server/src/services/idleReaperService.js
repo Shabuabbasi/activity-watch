@@ -1,8 +1,9 @@
 import { Device } from "../models/Device.js";
+import { Session } from "../models/Session.js";
 import { ActivityState } from "../models/ActivityState.js";
 import { PRESENCE, presenceFor } from "../utils/presence.js";
 import { resolveConfig } from "./configService.js";
-import { applySignals, deriveSignalsFromEvents } from "./idleService.js";
+import { applySignals, deriveSignalsFromEvents, resolveUserIdForDevice } from "./idleService.js";
 import * as activityStateRepository from "../repositories/activityStateRepository.js";
 
 // Bounded periodic sweeper. There is deliberately no per-user timer in the API
@@ -45,42 +46,48 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
-// Create state documents for machines that reported in but have never been evaluated
-// (typically a freshly assigned device, or one without the desktop agent).
+// Create state documents for machines with an active agent session but no state yet.
 async function bootstrapMissingStates(now) {
   const config = await resolveConfig(null);
   const cutoff = new Date(now.getTime() - config.offlineThresholdSeconds * 1000);
 
-  const devices = await Device.aggregate([
-    { $match: { assignedUserId: { $ne: null }, lastSeen: { $gte: cutoff } } },
-    {
-      $lookup: {
-        from: ActivityState.collection.name,
-        localField: "_id",
-        foreignField: "deviceId",
-        as: "activityState",
-      },
-    },
-    { $match: { activityState: { $size: 0 } } },
-    { $limit: options.bootstrapBatchSize },
-    { $project: { hostname: 1, assignedUserId: 1 } },
-  ]);
+  const sessions = await Session.find({
+    kind: "agent",
+    refreshExpiresAt: { $gt: now },
+  })
+    .select("deviceId userId")
+    .limit(options.bootstrapBatchSize)
+    .lean();
 
-  for (const device of devices) {
+  let bootstrapped = 0;
+  for (const session of sessions) {
+    if (!session.deviceId) continue;
+
+    const device = await Device.findOne({
+      deviceId: session.deviceId,
+      lastSeen: { $gte: cutoff },
+    }).lean();
+    if (!device) continue;
+
+    const existing = await ActivityState.findOne({ deviceId: device._id }).lean();
+    if (existing) continue;
+
     await activityStateRepository.ensureForDevice({
       deviceId: device._id,
       hostname: device.hostname,
-      userId: device.assignedUserId,
+      userId: session.userId,
     });
+    bootstrapped += 1;
   }
 
-  return devices.length;
+  return bootstrapped;
 }
 
 async function evaluate({ state, now }) {
   const device = await Device.findById(state.deviceId).lean();
   if (!device) return { skipped: true };
 
+  const userId = await resolveUserIdForDevice(device);
   const config = await resolveConfig(null);
   const presence = presenceFor(device.lastSeen, config.offlineThresholdSeconds * 1000, now.getTime());
 
@@ -91,7 +98,7 @@ async function evaluate({ state, now }) {
       ? { presence }
       : { presence, ...(await deriveSignalsFromEvents(device.hostname)) };
 
-  await applySignals({ device, signals, now, source: "reaper" });
+  await applySignals({ device, userId, signals, now, source: "reaper" });
   return { skipped: false };
 }
 

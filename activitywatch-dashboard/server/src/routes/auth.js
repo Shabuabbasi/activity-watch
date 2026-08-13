@@ -3,7 +3,7 @@ import { z } from "zod";
 import { User } from "../models/User.js";
 import { Session } from "../models/Session.js";
 import { recordAudit } from "../models/AuditLog.js";
-import { verifyPassword, hashPassword } from "../utils/password.js";
+import { verifyPassword, verifyPasswordForUser, hashPassword } from "../utils/password.js";
 import { signAccessToken, verifyAccessToken, newSessionId } from "../utils/jwt.js";
 import { validate } from "../middleware/validate.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -22,8 +22,12 @@ authRouter.post("/login", authLimiter, validate(loginSchema), async (req, res, n
     const { email, password } = req.body;
     const user = await User.findOne({ email: email.toLowerCase() });
 
-    // Same response for unknown user and wrong password to avoid user enumeration.
-    if (!user || user.status !== "active" || !(await verifyPassword(password, user.passwordHash))) {
+    // Always run one bcrypt comparison, whether or not the email matched an
+    // active user, so an unknown/disabled email is not distinguishable from a
+    // known one by response time (see verifyPasswordForUser). The response
+    // itself is already identical for both cases to avoid user enumeration.
+    const passwordOk = await verifyPasswordForUser(password, user);
+    if (!user || user.status !== "active" || !passwordOk) {
       recordAudit({ userId: user?._id, action: "auth.login.failed", req, meta: { email } });
       throw new ApiError(401, "Invalid email or password");
     }

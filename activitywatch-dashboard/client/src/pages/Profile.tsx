@@ -1,6 +1,6 @@
 import { useAuth } from "../lib/auth";
-import { initials, timeAgo } from "../lib/format";
-import { PageHeader, SectionCard, Badge } from "../components/ui";
+import { timeAgo } from "../lib/format";
+import { PageHeader, SectionCard, Badge, Avatar } from "../components/ui";
 
 export function Profile() {
   const { user } = useAuth();
@@ -12,9 +12,7 @@ export function Profile() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <SectionCard title="Account">
           <div className="flex flex-col items-center gap-3 py-2 text-center">
-            <div className="grid h-20 w-20 place-items-center rounded-full bg-gradient-to-br from-[var(--color-brand)] to-[var(--color-brand-2)] text-2xl font-bold text-white">
-              {initials(user.name)}
-            </div>
+            <Avatar name={user.name} size="lg" />
             <div className="w-full">
               <p className="text-lg font-semibold">{user.name}</p>
               <p className="break-words text-sm text-[var(--color-muted)]">{user.email}</p>

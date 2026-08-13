@@ -18,7 +18,7 @@ const eventSchema = new mongoose.Schema(
     client: { type: String, required: true },
     hostname: { type: String, required: true },
 
-    // Employee attribution, resolved at ingest from Bearer token or device binding.
+    // Employee attribution from the signed-in agent Bearer at ingest time.
     // Denormalised so per-user queries stay a single indexed lookup.
     userId: {
       type: mongoose.Schema.Types.ObjectId,
