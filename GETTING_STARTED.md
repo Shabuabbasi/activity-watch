@@ -226,6 +226,7 @@ make build
 
 ## Next Steps
 
+- Read the full [project document](DOCUMENTATION.md) (architecture, enterprise dashboard, agent, API, deploy)
 - Explore the [ActivityWatch Documentation](https://docs.activitywatch.net/)
 - Check out the [GitHub Repository](https://github.com/ActivityWatch/activitywatch)
 - Read the [Contributing Guide](CONTRIBUTING.md)

@@ -6,19 +6,28 @@ This guide deploys the **enterprise dashboard** (`client` + `server`) from GitHu
 
 ```
 Browser  ──HTTPS──►  Nginx (443)
-                       ├─ /           → React build (static files)
-                       └─ /api + WS   → Node API (PM2 on port 4000)
-                                            └─► MongoDB (Atlas or local)
+                       ├─ activity.sterlingstech.com      → React build (static)
+                       └─ api-activity.sterlingstech.com  → Node API (PM2 :4000)
+                                                              └─► MongoDB (Atlas or local)
 ```
+
+Production hosts (this repo):
+
+| Role | Host |
+| --- | --- |
+| Frontend (React SPA) | `https://activity.sterlingstech.com` |
+| Backend (Express + Socket.io) | `https://api-activity.sterlingstech.com` |
 
 Replace these placeholders everywhere:
 
 | Placeholder | Example |
 | --- | --- |
-| `YOUR_DOMAIN` | `monitor.sterlingsworks.com` |
+| `YOUR_DOMAIN` | `activity.sterlingstech.com` (frontend) |
+| `YOUR_API_DOMAIN` | `api-activity.sterlingstech.com` (backend) |
 | `YOUR_SERVER_IP` | `203.0.113.10` |
 | `YOUR_GITHUB_REPO` | `https://github.com/SterlingsTech/activity-watch.git` |
 | `DEPLOY_BRANCH` | `feature/web-dashboard` (or `main` after merge) |
+| `REPO_ROOT` | `/var/www/activity-watch` (or wherever you cloned) |
 
 ---
 
@@ -30,7 +39,9 @@ Replace these placeholders everywhere:
    ssh root@YOUR_SERVER_IP
    # or: ssh ubuntu@YOUR_SERVER_IP
    ```
-3. A domain DNS **A record** pointing `YOUR_DOMAIN` → `YOUR_SERVER_IP`.
+3. DNS **A records** pointing both hosts at the same server IP:
+   - `activity.sterlingstech.com` → `YOUR_SERVER_IP`
+   - `api-activity.sterlingstech.com` → `YOUR_SERVER_IP`
 4. A MongoDB database ready:
    - **Recommended:** [MongoDB Atlas](https://cloud.mongodb.com) free cluster, OR
    - Install MongoDB on the same server (covered in optional section).
@@ -121,7 +132,7 @@ MONGODB_URI=mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/activitywatch?retryW
 
 # --- Server ---
 PORT=4000
-CLIENT_ORIGIN=https://YOUR_DOMAIN
+CLIENT_ORIGIN=https://activity.sterlingstech.com
 NODE_ENV=production
 
 # --- Auth ---
@@ -129,10 +140,11 @@ NODE_ENV=production
 JWT_SECRET=paste-the-openssl-output-here
 JWT_ACCESS_TTL=12h
 
-# --- Desktop idle agent (optional shared secret) ---
+# --- Desktop idle agent ---
+# Required in production (API will not start without it).
 # Generate with: openssl rand -hex 32
-# Leave empty to match the trust model of /api/events/ingest (hostname-identified).
-AGENT_TOKEN=
+# Must match the token configured on each desktop agent.
+AGENT_TOKEN=paste-the-openssl-output-here
 
 # --- Idle sweeper ---
 IDLE_REAPER_ENABLED=true
@@ -140,7 +152,7 @@ IDLE_SWEEP_INTERVAL_MS=15000
 IDLE_SWEEP_BATCH_SIZE=400
 
 # --- Bootstrap admin (first run only) ---
-SEED_ADMIN_EMAIL=admin@YOUR_DOMAIN
+SEED_ADMIN_EMAIL=admin@sterlingstech.com
 SEED_ADMIN_PASSWORD=choose-a-strong-password
 SEED_ADMIN_NAME=Company Admin
 ```
@@ -210,7 +222,7 @@ pm2 logs aw-api
 
 ## 4. Build the frontend (client)
 
-`VITE_API_URL` is **baked in at build time**. Set it to your public API URL (same domain via Nginx is best).
+`VITE_API_URL` is **baked in at build time**. Point it at the public API host (not the frontend host).
 
 ```bash
 cd /var/www/activity-watch/activitywatch-dashboard/client
@@ -221,8 +233,7 @@ nano .env
 Set:
 
 ```env
-# Same origin via Nginx reverse proxy (recommended)
-VITE_API_URL=https://YOUR_DOMAIN
+VITE_API_URL=https://api-activity.sterlingstech.com
 ```
 
 Build:
@@ -238,72 +249,45 @@ ls dist
 
 ---
 
-## 5. Configure Nginx (reverse proxy + static SPA)
+## 5. Configure Nginx (two hosts)
 
-Create the site config:
+Ready-made configs live in the repo:
 
-```bash
-sudo nano /etc/nginx/sites-available/activitywatch
+```text
+activitywatch-dashboard/deploy/nginx-frontend.conf   # activity.sterlingstech.com
+activitywatch-dashboard/deploy/nginx-api.conf        # api-activity.sterlingstech.com
 ```
 
-Paste (replace `YOUR_DOMAIN`):
-
-```nginx
-server {
-    listen 80;
-    server_name YOUR_DOMAIN;
-
-    # React production build
-    root /var/www/activity-watch/activitywatch-dashboard/client/dist;
-    index index.html;
-
-    # API + Socket.io → Node (PM2)
-    location /api/ {
-        proxy_pass http://127.0.0.1:4000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # Socket.io WebSocket upgrade
-    location /socket.io/ {
-        proxy_pass http://127.0.0.1:4000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # SPA fallback (React Router)
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-}
-```
-
-Enable and test:
+If the clone is **not** at `/var/www/activity-watch`, edit `root` in the frontend file first.
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/activitywatch /etc/nginx/sites-enabled/
+REPO_ROOT=/var/www/activity-watch   # change if you cloned elsewhere
+
+sudo cp "$REPO_ROOT/activitywatch-dashboard/deploy/nginx-frontend.conf" \
+        /etc/nginx/sites-available/activity-frontend
+sudo cp "$REPO_ROOT/activitywatch-dashboard/deploy/nginx-api.conf" \
+        /etc/nginx/sites-available/activity-api
+
+sudo ln -sf /etc/nginx/sites-available/activity-frontend /etc/nginx/sites-enabled/
+sudo ln -sf /etc/nginx/sites-available/activity-api /etc/nginx/sites-enabled/
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-Visit `http://YOUR_DOMAIN` — you should see the login page.
+Visit `http://activity.sterlingstech.com` — you should see the login page.
+Visit `http://api-activity.sterlingstech.com/health` — you should see `{"ok":true,...}`.
 
 ---
 
 ## 6. Add HTTPS (Let's Encrypt)
 
+Issue a certificate for **each** host:
+
 ```bash
 sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d YOUR_DOMAIN
+sudo certbot --nginx -d activity.sterlingstech.com
+sudo certbot --nginx -d api-activity.sterlingstech.com
 ```
 
 Follow prompts (email + agree to terms). Certbot will update Nginx to listen on 443 and auto-renew.
@@ -314,16 +298,16 @@ Check renewal:
 sudo certbot renew --dry-run
 ```
 
-After HTTPS works, confirm `.env` still has:
+After HTTPS works, confirm `server/.env` has:
 
 ```env
-CLIENT_ORIGIN=https://YOUR_DOMAIN
+CLIENT_ORIGIN=https://activity.sterlingstech.com
 ```
 
-And client `.env` has:
+And `client/.env` has:
 
 ```env
-VITE_API_URL=https://YOUR_DOMAIN
+VITE_API_URL=https://api-activity.sterlingstech.com
 ```
 
 If you built the client with `http://` earlier, rebuild and reload Nginx:
@@ -345,7 +329,7 @@ pm2 restart aw-api
 
 ## 7. First login checklist
 
-1. Open `https://YOUR_DOMAIN`
+1. Open `https://activity.sterlingstech.com`
 2. Log in with `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`
 3. Change the password immediately under **Settings**
 4. Create employees under **Users**
@@ -359,7 +343,7 @@ Each employee machine still runs a local ActivityWatch agent (`aw-server` + watc
 That agent forwards heartbeats to:
 
 ```text
-https://YOUR_DOMAIN/api/events/ingest
+https://api-activity.sterlingstech.com/api/events/ingest
 # or, until you have HTTPS:
 http://YOUR_SERVER_IP/api/events/ingest
 ```
@@ -376,7 +360,7 @@ scripts/enterprise/README.md
 
 ```bash
 chmod +x scripts/enterprise/postinstall-mac.sh
-./scripts/enterprise/postinstall-mac.sh https://YOUR_DOMAIN/api/events/ingest
+./scripts/enterprise/postinstall-mac.sh https://api-activity.sterlingstech.com/api/events/ingest
 # then restart ActivityWatch / aw-server
 ```
 
@@ -387,7 +371,7 @@ Writes:
 **Windows (PowerShell)**
 
 ```powershell
-.\scripts\enterprise\postinstall-windows.ps1 -BackendUrl "https://YOUR_DOMAIN/api/events/ingest"
+.\scripts\enterprise\postinstall-windows.ps1 -BackendUrl "https://api-activity.sterlingstech.com/api/events/ingest"
 # then restart ActivityWatch
 ```
 
@@ -435,11 +419,11 @@ On macOS, the idle/popup agent is **bundled inside** `ActivityWatch.app`:
 Manual / reconfigure:
 
 ```bash
-/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh https://YOUR_DOMAIN/api/events/ingest
+/Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh https://api-activity.sterlingstech.com/api/events/ingest
 # with shared secret (must match AGENT_TOKEN on the server):
 AGENT_TOKEN=PASTE_THE_SAME_TOKEN \
   /Applications/ActivityWatch.app/Contents/Resources/enterprise/postinstall-mac.sh \
-  https://YOUR_DOMAIN/api/events/ingest
+  https://api-activity.sterlingstech.com/api/events/ingest
 ```
 
 Verify:
@@ -453,7 +437,7 @@ Dev / foreground test from the repo:
 
 ```bash
 cd enterprise-agent
-python3 -m sterlings_idle_agent --api-url https://YOUR_DOMAIN --log-level DEBUG
+python3 -m sterlings_idle_agent --api-url https://api-activity.sterlingstech.com --log-level DEBUG
 ```
 
 Uninstall popup only:
@@ -592,7 +576,7 @@ curl -s https://api-activity.sterlingstech.com/health
 
 | Symptom | Check |
 | --- | --- |
-| Blank / login fails with CORS | `CLIENT_ORIGIN` must be exactly `https://YOUR_DOMAIN` (no trailing slash). Restart PM2. |
+| Blank / login fails with CORS | `CLIENT_ORIGIN` must be exactly `https://activity.sterlingstech.com` (no trailing slash). Restart PM2. |
 | API 502 Bad Gateway | `pm2 status` — is `aw-api` online? `pm2 logs aw-api` |
 | Frontend calls `localhost:4000` | Rebuild client with correct `VITE_API_URL`, then reload Nginx |
 | `Missing required environment variable` | Incomplete `server/.env` — fix and `pm2 restart aw-api` |
@@ -612,8 +596,9 @@ Quick health commands:
 
 ```bash
 pm2 status
-curl -I https://YOUR_DOMAIN
-curl -I https://YOUR_DOMAIN/api/auth/login
+curl -I https://activity.sterlingstech.com
+curl -s https://api-activity.sterlingstech.com/health
+curl -I https://api-activity.sterlingstech.com/api/auth/login
 sudo nginx -t
 sudo journalctl -u nginx -n 50
 ```
@@ -653,9 +638,10 @@ npm install --omit=dev && npm run seed
 pm2 start src/index.js --name aw-api && pm2 save && pm2 startup
 
 cd ../client
-cp .env.example .env && nano .env          # VITE_API_URL=https://YOUR_DOMAIN
+cp .env.example .env && nano .env          # VITE_API_URL=https://api-activity.sterlingstech.com
 npm install && npm run build
 
-# Nginx site → enable → certbot (see sections 5–6)
-sudo certbot --nginx -d YOUR_DOMAIN
+# Nginx sites → enable → certbot (see sections 5–6)
+sudo certbot --nginx -d activity.sterlingstech.com
+sudo certbot --nginx -d api-activity.sterlingstech.com
 ```
