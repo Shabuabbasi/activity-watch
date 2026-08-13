@@ -29,7 +29,7 @@ export function buildActivityView({ state = {}, device = null, config, now = new
   return {
     hostname: state.hostname || device?.hostname || null,
     deviceId: state.deviceId || device?._id || null,
-    userId: state.userId || device?.assignedUserId || null,
+    userId: state.userId || null,
     presence: state.presence || PRESENCE.OFFLINE,
     online: state.presence === PRESENCE.ONLINE,
     activityState: state.state || ACTIVITY_STATES.WORKING,
@@ -53,6 +53,7 @@ export function buildActivityView({ state = {}, device = null, config, now = new
       idleTimeoutSeconds: config.idleTimeoutSeconds,
       popupCountdownSeconds: config.popupCountdownSeconds,
       popupEnabled: config.popupEnabled,
+      allowUserQuit: Boolean(config.allowUserQuit),
       heartbeatSeconds: AGENT_HEARTBEAT_SECONDS,
     },
   };

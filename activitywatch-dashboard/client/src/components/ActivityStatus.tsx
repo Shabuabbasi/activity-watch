@@ -117,7 +117,7 @@ export function BreakActions({ view, onChanged }: { view: ActivityView | null; o
           </button>
         )}
       </div>
-      {error && <p className="text-xs text-red-600">{error}</p>}
+      {error && <p className="text-xs text-error-600 dark:text-error-400">{error}</p>}
     </div>
   );
 }
@@ -127,10 +127,10 @@ export function BreakBanner({ view, onResumed }: { view: ActivityView | null; on
   if (!view?.onBreak) return null;
 
   return (
-    <div className="mb-5 rounded-2xl border border-orange-500/40 bg-orange-500/10 px-5 py-4">
+    <div className="mb-5 rounded-2xl border border-orange-200 bg-orange-50 px-5 py-4 dark:border-orange-500/30 dark:bg-orange-500/10">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="font-semibold text-orange-700">You are on a break</p>
+          <p className="font-semibold text-orange-700 dark:text-orange-400">You are on a break</p>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
             Started {formatClock(view.stateSince)} ({timeAgo(view.stateSince)}). Break time is deducted from
             your working time.
@@ -140,7 +140,7 @@ export function BreakBanner({ view, onResumed }: { view: ActivityView | null; on
           {busy ? "Resuming..." : "Resume work"}
         </button>
       </div>
-      {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
+      {error && <p className="mt-2 text-xs text-error-600 dark:text-error-400">{error}</p>}
     </div>
   );
 }

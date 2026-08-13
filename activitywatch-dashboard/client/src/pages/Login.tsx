@@ -30,19 +30,19 @@ export function Login() {
   }
 
   return (
-    <div className="grid min-h-screen place-items-center p-6">
+    <div className="grid min-h-screen place-items-center bg-[var(--color-bg)] p-6">
       <div className="w-full max-w-sm">
         <div className="mb-8 flex items-center gap-3">
           <img src={logo} alt="Sterlings Works" className="h-11 w-11 shrink-0 rounded-xl object-contain" />
           <div>
             <h1 className="text-xl font-bold">
-              Sterlings <span className="gradient-text">Works</span>
+              Sterlings <span className="text-[var(--color-brand)]">Works</span>
             </h1>
             <p className="text-sm text-[var(--color-muted)]">Enterprise activity monitoring</p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="card flex flex-col gap-4">
+        <form onSubmit={handleSubmit} className="card flex flex-col gap-4 shadow-theme-md">
           <h2 className="text-lg font-semibold">Sign in</h2>
           <ErrorBanner message={error} />
           <label className="flex flex-col gap-1.5 text-sm">

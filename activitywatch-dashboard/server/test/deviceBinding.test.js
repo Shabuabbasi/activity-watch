@@ -1,28 +1,32 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isAssignedToOther, DEVICE_OWNED_MESSAGE } from "../src/services/deviceBindingService.js";
+import { deviceToJSON, newDeviceId } from "../src/services/deviceBindingService.js";
 
-describe("strict device ownership helpers", () => {
-  it("treats unbound devices as available", () => {
-    assert.equal(isAssignedToOther({ assignedUserId: null }, "user-a"), false);
-    assert.equal(isAssignedToOther({}, "user-a"), false);
-    assert.equal(isAssignedToOther(null, "user-a"), false);
+describe("device upsert helpers", () => {
+  it("newDeviceId returns a UUID string", () => {
+    const id = newDeviceId();
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
   });
 
-  it("allows the current owner", () => {
-    assert.equal(isAssignedToOther({ assignedUserId: "user-a" }, "user-a"), false);
+  it("deviceToJSON includes metadata without requiring assignedUserId", () => {
+    const json = deviceToJSON({
+      _id: "mongo-id",
+      deviceId: "device-uuid",
+      hostname: "MacBook-Pro.local",
+      os: "Darwin",
+      appVersion: "1.0.0",
+      assignedUserId: null,
+      lastSeen: new Date("2026-01-01T00:00:00.000Z"),
+      lastLoginAt: new Date("2026-01-01T00:00:00.000Z"),
+      boundSessionId: "session-123",
+    });
+    assert.equal(json.deviceId, "device-uuid");
+    assert.equal(json.hostname, "MacBook-Pro.local");
+    assert.equal(json.assignedUserId, null);
+    assert.equal(json.boundSessionId, "session-123");
   });
 
-  it("blocks a different employee", () => {
-    assert.equal(isAssignedToOther({ assignedUserId: "user-a" }, "user-b"), true);
-  });
-
-  it("blocks any assignee when no candidate user is provided", () => {
-    assert.equal(isAssignedToOther({ assignedUserId: "user-a" }, null), true);
-  });
-
-  it("exports a clear ownership message", () => {
-    assert.match(DEVICE_OWNED_MESSAGE, /already assigned to another employee/i);
-    assert.match(DEVICE_OWNED_MESSAGE, /administrator/i);
+  it("deviceToJSON returns null for missing device", () => {
+    assert.equal(deviceToJSON(null), null);
   });
 });

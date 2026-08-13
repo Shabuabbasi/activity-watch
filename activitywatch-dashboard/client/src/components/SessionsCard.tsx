@@ -3,7 +3,8 @@ import { api } from "../lib/api";
 import { useApi } from "../lib/useApi";
 import { formatDateTime, formatDuration } from "../lib/format";
 import type { BreakSession, IdleSession, SessionPage, SessionStatus } from "../lib/types";
-import { Badge, type BadgeTone, EmptyState, ErrorBanner, SectionCard, Spinner } from "./ui";
+import { Badge, type BadgeTone, EmptyState, ErrorBanner, SectionCard, TableSkeleton } from "./ui";
+import { Pagination } from "./Pagination";
 
 type SessionKind = "idle" | "break";
 type Session = IdleSession | BreakSession;
@@ -55,9 +56,9 @@ const STATUS_PRESENTATION: Record<SessionStatus, { label: string; tone: BadgeTon
   },
 };
 
-function elapsedSeconds(session: Session): number {
+function elapsedSeconds(session: Session, now: number): number {
   if (session.status !== "active") return session.durationSeconds;
-  return Math.max(0, Math.round((Date.now() - new Date(session.startTime).getTime()) / 1000));
+  return Math.max(0, Math.round((now - new Date(session.startTime).getTime()) / 1000));
 }
 
 export function SessionsCard({
@@ -79,20 +80,28 @@ export function SessionsCard({
   }, [kind, userId, from, to]);
 
   const { data, loading, error } = useApi<SessionPage<Session>>(
-    () => api.get<SessionPage<Session>>(path, { userId, from, to, page, pageSize: PAGE_SIZE }),
+    (signal) => api.get<SessionPage<Session>>(path, { userId, from, to, page, pageSize: PAGE_SIZE }, signal),
     [path, userId, from, to, page]
   );
 
+  // An "active" session's elapsed time was otherwise computed once at fetch
+  // time and never advanced again until the next unrelated re-render — only
+  // ticking while there is actually an active session to display.
+  const [now, setNow] = useState(() => Date.now());
+  const hasActiveSession = Boolean(data?.items.some((session) => session.status === "active"));
+  useEffect(() => {
+    if (!hasActiveSession) return;
+    const interval = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(interval);
+  }, [hasActiveSession]);
+
   const total = data?.total || 0;
-  const lastPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const firstRow = total ? (page - 1) * PAGE_SIZE + 1 : 0;
-  const lastRow = Math.min(page * PAGE_SIZE, total);
 
   return (
     <SectionCard title={title} action={<span className="text-xs text-[var(--color-muted)]">{total} total</span>}>
       <ErrorBanner message={error} />
-      {loading && !data ? (
-        <Spinner />
+      {loading ? (
+        <TableSkeleton rows={4} cols={5} />
       ) : !data?.items.length ? (
         <EmptyState>No {kind === "idle" ? "idle" : "break"} sessions in this period.</EmptyState>
       ) : (
@@ -123,7 +132,7 @@ export function SessionsCard({
                           <div className="text-xs">{END_REASON_LABELS[session.endReason] || session.endReason}</div>
                         )}
                       </td>
-                      <td className="py-3 pr-4">{formatDuration(elapsedSeconds(session))}</td>
+                      <td className="py-3 pr-4">{formatDuration(elapsedSeconds(session, now))}</td>
                       <td className="py-3 pr-4 text-[var(--color-muted)]">
                         {REASON_LABELS[session.reason] || session.reason}
                       </td>
@@ -139,30 +148,7 @@ export function SessionsCard({
             </table>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-muted)]">
-            <span>
-              Showing {firstRow}–{lastRow} of {total}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                className="btn-ghost !px-3 !py-1 text-xs"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-              >
-                Previous
-              </button>
-              <span>
-                Page {page} of {lastPage}
-              </span>
-              <button
-                className="btn-ghost !px-3 !py-1 text-xs"
-                disabled={page >= lastPage}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next
-              </button>
-            </div>
-          </div>
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
         </>
       )}
       <p className="mt-4 text-xs text-[var(--color-muted)]">{note}</p>

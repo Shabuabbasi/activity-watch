@@ -1,6 +1,9 @@
 import dotenv from "dotenv";
 
-dotenv.config();
+// `quiet` suppresses dotenv's own stdout banner (which now includes rotating
+// self-promotional "tips" for unrelated third-party products) on every boot
+// and test run. Purely cosmetic — has no effect on which vars get loaded.
+dotenv.config({ quiet: true });
 
 function required(name) {
   const value = process.env[name];
@@ -14,6 +17,8 @@ function intEnv(name, fallback) {
   const n = Number(raw);
   return Number.isFinite(n) ? n : fallback;
 }
+
+const isProduction = process.env.NODE_ENV === "production";
 
 // Centralised, typed access to configuration. Import this instead of touching
 // process.env directly so misconfiguration fails fast at boot.
@@ -36,10 +41,10 @@ export const env = {
     token: process.env.AGENT_TOKEN || "",
   },
 
-  // When true, POST /api/events/ingest requires a valid employee Bearer token
-  // (from desktop login) or X-Agent-Token matching AGENT_TOKEN.
+  // Ingest always requires a signed-in employee Bearer (see ingestAuth.js).
+  // This flag is retained for docs/compat; anonymous ingest is never allowed.
   ingest: {
-    requireAuth: process.env.REQUIRE_INGEST_AUTH === "true",
+    requireAuth: isProduction ? true : process.env.REQUIRE_INGEST_AUTH === "true",
   },
 
   // Rate limits sized for ~100 Macs behind one office NAT by default.
@@ -74,23 +79,47 @@ export const env = {
     sweepBatchSize: Number(process.env.IDLE_SWEEP_BATCH_SIZE || 400),
   },
 
+  // IANA zone (e.g. "America/New_York") used to compute "day/week/month" report
+  // boundaries and the timeline's hour-of-day buckets. Unset (default) preserves
+  // the previous behavior of using the API server process's own local time,
+  // which is ambiguous for a distributed team but kept as the default so
+  // existing deployments see no change unless they opt in.
+  reportTimezone: process.env.REPORT_TIMEZONE || "",
+
   // Bootstrap admin created by `npm run seed` when it does not already exist.
+  // No static password default: seed.js requires SEED_ADMIN_PASSWORD in
+  // production and generates a random one-off password in dev/test.
   seedAdmin: {
-    email: process.env.SEED_ADMIN_EMAIL || "admin@sterlingsworks.com",
-    password: process.env.SEED_ADMIN_PASSWORD || "password1234",
+    email: process.env.SEED_ADMIN_EMAIL || "admin@example.com",
+    password: process.env.SEED_ADMIN_PASSWORD || "",
     name: process.env.SEED_ADMIN_NAME || "Company Admin",
   },
 
-  isProduction: process.env.NODE_ENV === "production",
+  isProduction,
 };
 
 if (env.jwt.secret === "dev-insecure-change-me" && env.isProduction) {
   throw new Error("JWT_SECRET must be set to a strong secret in production");
 }
 
-if (env.ingest.requireAuth && !env.agent.token && env.isProduction) {
-  // eslint-disable-next-line no-console
-  console.warn(
-    "[config] REQUIRE_INGEST_AUTH=true without AGENT_TOKEN: only signed-in employee Bearer tokens will be accepted for ingest"
+// AGENT_TOKEN secures fleet routes (/api/idle, /api/breaks) for the desktop agent.
+// Ingest requires a signed-in employee Bearer instead (see ingestAuth.js). An empty
+// AGENT_TOKEN is silently permissive on those idle/break middlewares, so in production
+// we fail fast at boot instead of starting with an effectively open agent surface.
+if (env.isProduction && !env.agent.token) {
+  throw new Error(
+    "AGENT_TOKEN must be set in production. Generate a strong random value (e.g. `openssl rand -hex 32`) " +
+      "and set it as the AGENT_TOKEN environment variable; it is required to authenticate the desktop agent " +
+      "for /api/idle and /api/breaks (activity ingest uses the employee Bearer from login)."
   );
+}
+
+if (env.reportTimezone) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: env.reportTimezone });
+  } catch {
+    throw new Error(
+      `REPORT_TIMEZONE "${env.reportTimezone}" is not a recognised IANA timezone name (e.g. "America/New_York", "Europe/London").`
+    );
+  }
 }

@@ -16,10 +16,6 @@ export function formatDurationExact(seconds = 0): string {
   return `${h}h ${m}m ${s}s`;
 }
 
-export function formatHours(seconds = 0): string {
-  return `${(seconds / 3600).toFixed(1)}h`;
-}
-
 export function timeAgo(date?: string | null): string {
   if (!date) return "never";
   const diff = Date.now() - new Date(date).getTime();

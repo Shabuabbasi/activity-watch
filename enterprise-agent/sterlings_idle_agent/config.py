@@ -42,6 +42,13 @@ DEFAULT_QUEUE_MAX_BYTES = 262_144
 
 DEFAULT_RESUME_REOFFER_SECONDS = 300.0
 
+# Safety net only: if the agent stays resident (it does), an in-memory DECLINED
+# state already stops the popup from reappearing for the life of the process.
+# This cooldown only matters across a process restart (reboot, crash, manual
+# `launchctl kickstart`) so a fresh process does not immediately re-nag right
+# after one. It never applies to the manual "Sign in" status-menu action.
+DEFAULT_REAUTH_DECLINE_COOLDOWN_SECONDS = 8 * 3600.0
+
 ENV_API_URL = "STERLINGS_API_URL"
 ENV_AGENT_TOKEN = "STERLINGS_AGENT_TOKEN"
 ENV_AW_URL = "STERLINGS_AW_URL"
@@ -101,6 +108,7 @@ class AgentConfig:
     queue_max_age_seconds: float = DEFAULT_QUEUE_MAX_AGE_SECONDS
     queue_max_bytes: int = DEFAULT_QUEUE_MAX_BYTES
     resume_reoffer_seconds: float = DEFAULT_RESUME_REOFFER_SECONDS
+    reauth_decline_cooldown_seconds: float = DEFAULT_REAUTH_DECLINE_COOLDOWN_SECONDS
     config_path: Path = field(default_factory=default_config_path)
     data_dir: Path = field(default_factory=state_dir)
 
@@ -126,6 +134,7 @@ class AgentConfig:
             "interval": self.interval if self.interval else "server",
             "logLevel": self.log_level,
             "popupEnabled": self.popup_enabled,
+            "reauthDeclineCooldownSeconds": self.reauth_decline_cooldown_seconds,
             "dataDir": str(self.data_dir),
         }
 
@@ -212,6 +221,7 @@ def _apply_file(config: AgentConfig, data: Mapping[str, Any]) -> AgentConfig:
         ("awTimeoutSeconds", "aw_timeout", 0.5, 60.0),
         ("queueMaxAgeSeconds", "queue_max_age_seconds", 60.0, 86400.0),
         ("resumeReofferSeconds", "resume_reoffer_seconds", 30.0, 86400.0),
+        ("reauthDeclineCooldownSeconds", "reauth_decline_cooldown_seconds", 0.0, 86400.0),
     )
     for key, field_name, minimum, maximum in numbers:
         if key in data:

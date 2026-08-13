@@ -16,12 +16,19 @@
 #   .\scripts\enterprise\build-windows.ps1 -BackendUrl "https://your-domain.com/api/events/ingest"
 
 param(
-    [string]$BackendUrl = "http://208.110.71.151/api/events/ingest",
+    [string]$BackendUrl = "",
     [string]$AgentToken = "",
     [switch]$SkipSetup
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $BackendUrl -and $env:BACKEND_URL) {
+    $BackendUrl = $env:BACKEND_URL
+}
+if (-not $BackendUrl) {
+    throw "BackendUrl is required. Pass -BackendUrl `"https://your-domain.example.com/api/events/ingest`" or set `$env:BACKEND_URL. There is no default endpoint."
+}
 
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $Root

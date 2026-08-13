@@ -1,30 +1,12 @@
-import { env } from "../config/env.js";
 import { ApiError } from "./error.js";
 import { optionalBearerAuth } from "./optionalBearerAuth.js";
 
-function agentTokenFrom(req) {
-  const header = req.headers["x-agent-token"] || req.headers["x-ingest-token"];
-  return typeof header === "string" ? header.trim() : "";
-}
-
-// After optionalBearerAuth: when REQUIRE_INGEST_AUTH is on, require either a
-// valid employee Bearer (already attached) or the shared AGENT_TOKEN header.
+// After optionalBearerAuth: ingest always needs a signed-in employee Bearer.
+// X-Agent-Token alone is not enough — that would create unclaimed (userId: null)
+// events after logout. Shared AGENT_TOKEN may still satisfy other agent routes.
 export function requireIngestAuth(req, _res, next) {
-  if (!env.ingest.requireAuth) return next();
-
   if (req.auth?.id) return next();
-
-  const shared = env.agent.token;
-  if (shared && agentTokenFrom(req) === shared) return next();
-
-  return next(
-    new ApiError(
-      401,
-      shared
-        ? "Ingest requires Authorization Bearer or X-Agent-Token"
-        : "Ingest requires a signed-in employee Bearer token (REQUIRE_INGEST_AUTH=true)"
-    )
-  );
+  return next(new ApiError(401, "Employee login required to ingest activity"));
 }
 
 // Convenience chain for the ingest route.

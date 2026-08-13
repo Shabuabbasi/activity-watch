@@ -1,5 +1,6 @@
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { Category } from "../models/Category.js";
+import { env } from "../config/env.js";
 import { domainFromUrl } from "../utils/domain.js";
 import * as intervals from "../utils/intervals.js";
 import {
@@ -124,6 +125,48 @@ export async function getAfkIntervals(match) {
   return { active: intervals.union(active), afk: intervals.union(afk) };
 }
 
+// Same as getAfkIntervals, but for many employees at once: one query with
+// userId $in [...] (indexed via { userId: 1, eventType: 1, eventTimestamp: -1 })
+// instead of one query per employee, then grouped in JS. Used by company-wide
+// attendance so it does not issue an unbounded number of queries per employee.
+export async function getAfkIntervalsForUsers(userIds, { from, to } = {}) {
+  const byUser = new Map();
+  if (!userIds.length) return byUser;
+
+  const base = buildMatch({ from, to });
+  const rows = await ActivityEvent.find(
+    {
+      ...matchWithRangeOverlap(base),
+      userId: { $in: userIds.map(toId) },
+      eventType: "afkstatus",
+      "data.status": { $in: ["afk", "not-afk"] },
+    },
+    {
+      userId: 1,
+      eventTimestamp: 1,
+      endTimestamp: 1,
+      duration: 1,
+      "data.status": 1,
+    }
+  )
+    .sort({ eventTimestamp: 1 })
+    .lean();
+
+  const raw = new Map();
+  for (const row of rows) {
+    const key = String(row.userId || "");
+    if (!raw.has(key)) raw.set(key, { active: [], afk: [] });
+    const interval = eventInterval(row);
+    if (!interval) continue;
+    if (row.data?.status === "afk") raw.get(key).afk.push(interval);
+    else if (row.data?.status === "not-afk") raw.get(key).active.push(interval);
+  }
+  for (const [key, value] of raw) {
+    byUser.set(key, { active: intervals.union(value.active), afk: intervals.union(value.afk) });
+  }
+  return byUser;
+}
+
 // Foreground windows and browser tabs as intervals. Inactivity on its own says nothing
 // about whether a person is there; what was in front of them during it does, so these
 // are what evidence-based credit (a call, a document) is intersected with.
@@ -155,6 +198,45 @@ export async function getForegroundIntervals(match) {
     });
   }
   return windows;
+}
+
+// Batched getForegroundIntervals: one query for many employees instead of one
+// query per employee.
+export async function getForegroundIntervalsForUsers(userIds, { from, to } = {}) {
+  const byUser = new Map();
+  if (!userIds.length) return byUser;
+
+  const base = buildMatch({ from, to });
+  const rows = await ActivityEvent.find(
+    {
+      ...matchWithRangeOverlap(base),
+      userId: { $in: userIds.map(toId) },
+      eventType: { $in: ["currentwindow", "web.tab.current"] },
+    },
+    {
+      userId: 1,
+      eventTimestamp: 1,
+      endTimestamp: 1,
+      duration: 1,
+      data: 1,
+    }
+  )
+    .sort({ eventTimestamp: 1 })
+    .lean();
+
+  for (const row of rows) {
+    const interval = eventInterval(row);
+    if (!interval) continue;
+    const key = String(row.userId || "");
+    if (!byUser.has(key)) byUser.set(key, []);
+    byUser.get(key).push({
+      ...interval,
+      app: row.data?.app || null,
+      title: row.data?.title || null,
+      url: row.data?.url || null,
+    });
+  }
+  return byUser;
 }
 
 export async function getTopApps(match, limit = 10) {
@@ -228,7 +310,10 @@ export async function getTimeline(match) {
       },
       {
         $group: {
-          _id: { $hour: { date: "$eventTimestamp" } },
+          // Bucketed by hour-of-day in the configured report timezone (defaults
+          // to UTC, Mongo's own default, so this is a no-op unless REPORT_TIMEZONE
+          // is set — see utils/time.js).
+          _id: { $hour: { date: "$eventTimestamp", timezone: env.reportTimezone || "UTC" } },
           seconds: { $sum: clippedSecondsExpr(match) },
         },
       },
@@ -273,6 +358,63 @@ export async function getProductivity(match) {
     buckets[categoryForApp(lookup, app.app)] += app.seconds;
   }
   return { score: scoreFromBuckets(buckets), breakdown: buckets };
+}
+
+// Per-app seconds for many employees in one aggregation (grouped by userId+app)
+// instead of one getTopApps aggregate per employee.
+async function getAppSecondsByUser(userIds, { from, to } = {}) {
+  const byUser = new Map();
+  if (!userIds.length) return byUser;
+
+  const base = buildMatch({ from, to });
+  const rows = await ActivityEvent.aggregate([
+    {
+      $match: {
+        ...matchWithRangeOverlap(base),
+        userId: { $in: userIds.map(toId) },
+        eventType: "currentwindow",
+        "data.app": { $exists: true, $ne: null },
+      },
+    },
+    {
+      $group: {
+        _id: { userId: "$userId", app: "$data.app" },
+        seconds: { $sum: clippedSecondsExpr(base) },
+      },
+    },
+  ]);
+
+  for (const row of rows) {
+    const key = String(row._id.userId || "");
+    if (!byUser.has(key)) byUser.set(key, []);
+    byUser.get(key).push({ app: row._id.app, seconds: row.seconds });
+  }
+  return byUser;
+}
+
+// Batched getProductivity: same score/breakdown math, computed for many
+// employees from one aggregation + one category lookup instead of 2N queries
+// (company reports previously ran getProductivity, and therefore getTopApps +
+// Category.find(), once per employee).
+export async function getProductivityForUsers(userIds, { from, to } = {}) {
+  const result = new Map();
+  if (!userIds.length) return result;
+
+  const [appsByUser, lookup] = await Promise.all([
+    getAppSecondsByUser(userIds, { from, to }),
+    getCategoryLookup(),
+  ]);
+
+  for (const userId of userIds) {
+    const key = String(userId);
+    const apps = appsByUser.get(key) || [];
+    const buckets = { productive: 0, neutral: 0, distracting: 0 };
+    for (const app of apps) {
+      buckets[categoryForApp(lookup, app.app)] += app.seconds;
+    }
+    result.set(key, { score: scoreFromBuckets(buckets), breakdown: buckets });
+  }
+  return result;
 }
 
 export async function getTotals(match) {

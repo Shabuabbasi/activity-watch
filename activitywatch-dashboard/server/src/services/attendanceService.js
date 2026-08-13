@@ -1,5 +1,5 @@
 import { buildMatch } from "./activityService.js";
-import { getWorkCredit } from "./workTimeService.js";
+import { getWorkCredit, getWorkCreditForUsers } from "./workTimeService.js";
 import { resolveConfig, resolveConfigForUser } from "./configService.js";
 import * as intervals from "../utils/intervals.js";
 import * as idleSessionRepository from "../repositories/idleSessionRepository.js";
@@ -101,13 +101,22 @@ export async function getAttendance({ userId, from, to, now = new Date() }) {
   };
 }
 
-// Attendance for many employees in a fixed number of session queries, for admin views
-// and company reports.
+// Attendance for many employees, for admin views and company reports.
+//
+// Previously this ran getWorkCredit (two ActivityEvent queries) once per
+// employee inside the map below — an N+1 query pattern that scaled linearly
+// with headcount on every company dashboard/report load. getWorkCreditForUsers
+// now runs those two queries once for the whole batch (grouped by userId via
+// the existing { userId: 1, eventType: 1, eventTimestamp: -1 } index), so this
+// function issues a fixed number of queries regardless of employee count.
+// computeAttendance's math is untouched — same inputs, same policy, just
+// fetched together instead of one employee at a time.
 export async function getAttendanceForUsers({ userIds, from, to, now = new Date() }) {
   if (!userIds.length) return new Map();
 
   const config = await resolveConfig(null);
-  const [idleSessions, breakSessions] = await Promise.all([
+  const [creditByUser, idleSessions, breakSessions] = await Promise.all([
+    getWorkCreditForUsers(userIds, { from, to }, config),
     idleSessionRepository.findOverlapping({ userIds, from, to }),
     breakSessionRepository.findOverlapping({ userIds, from, to }),
   ]);
@@ -115,24 +124,22 @@ export async function getAttendanceForUsers({ userIds, from, to, now = new Date(
   const idleByUser = groupByUser(idleSessions);
   const breakByUser = groupByUser(breakSessions);
 
-  const entries = await Promise.all(
-    userIds.map(async (userId) => {
-      const key = String(userId);
-      const credit = await getWorkCredit(buildMatch({ userId, from, to }), config);
-      const idle = idleByUser.get(key) || [];
-      const breaks = breakByUser.get(key) || [];
+  const entries = userIds.map((userId) => {
+    const key = String(userId);
+    const credit = creditByUser.get(key);
+    const idle = idleByUser.get(key) || [];
+    const breaks = breakByUser.get(key) || [];
 
-      const totals = computeAttendance({
-        credit,
-        idle: sessionIntervals(idle, now),
-        breaks: sessionIntervals(breaks, now),
-        from,
-        to,
-      });
+    const totals = computeAttendance({
+      credit,
+      idle: sessionIntervals(idle, now),
+      breaks: sessionIntervals(breaks, now),
+      from,
+      to,
+    });
 
-      return [key, { ...totals, idleSessionCount: idle.length, breakSessionCount: breaks.length }];
-    })
-  );
+    return [key, { ...totals, idleSessionCount: idle.length, breakSessionCount: breaks.length }];
+  });
 
   return new Map(entries);
 }

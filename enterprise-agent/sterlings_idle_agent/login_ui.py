@@ -57,6 +57,25 @@ class LoginRequest:
     session_payload: Optional[Dict[str, Any]] = None
 
 
+@dataclass
+class LoginPromptResult:
+    """Outcome of showing the Sign In window once.
+
+    Exactly one of `request`, `cancelled`, or `unavailable` is meaningful:
+    - `request` is set on a successful login/register submission (or a native
+      window that already completed the API call itself).
+    - `cancelled` means a prompt was actually shown and the employee explicitly
+      closed or dismissed it -- a deliberate choice, not an error.
+    - `unavailable` means no login UI backend could be presented at all on this
+      machine (a genuine environment problem, distinct from a user choosing to
+      cancel).
+    """
+
+    request: Optional[LoginRequest] = None
+    cancelled: bool = False
+    unavailable: bool = False
+
+
 _TK_LOGIN = r"""
 import json
 import tkinter as tk
@@ -99,13 +118,40 @@ logo.create_line(
 )
 
 banner = tk.Label(
-    wrap, text="", bg=BG, fg=DANGER, wraplength=300, justify="left", font=("Helvetica", 11)
+    wrap,
+    text="",
+    bg="#FEF3F2",
+    fg=DANGER,
+    wraplength=300,
+    justify="left",
+    font=("Helvetica", 11),
+    padx=10,
+    pady=8,
+    relief="solid",
+    bd=1,
+    highlightthickness=0,
 )
-banner.pack(fill="x")
+_banner_after = {"id": None}
 
 
 def set_banner(text, tone="error"):
-    banner.configure(text=text or "", fg=DANGER if tone == "error" else SUCCESS)
+    if _banner_after["id"] is not None:
+        try:
+            root.after_cancel(_banner_after["id"])
+        except Exception:
+            pass
+        _banner_after["id"] = None
+    if not text:
+        banner.pack_forget()
+        banner.configure(text="")
+        return
+    if tone == "ok":
+        banner.configure(text=text, bg="#ECFDF3", fg=SUCCESS, highlightbackground="#ABEFC6")
+    else:
+        banner.configure(text=text, bg="#FEF3F2", fg=DANGER, highlightbackground="#FECDCA")
+    if not banner.winfo_ismapped():
+        banner.pack(fill="x", before=form, pady=(0, 8))
+    _banner_after["id"] = root.after(4500, lambda: set_banner(""))
 
 
 form = tk.Frame(wrap, bg=BG)
@@ -171,7 +217,7 @@ def link(parent, text, command, color=MUTED, bold=False):
 
 def forgot():
     messagebox.showinfo(
-        title, "Ask your administrator to reset your password from the Sterlings dashboard."
+        title, "Forgot password will be available soon."
     )
 
 
@@ -309,6 +355,14 @@ def _macos_window_argv(payload: Dict[str, Any]) -> Optional[List[str]]:
         logger.info("Login window helper missing; rendering from Swift source")
         return [swift, str(_MACOS_LOGIN_SOURCE), encoded]
     return None
+
+
+def native_window_available() -> bool:
+    """Whether the native macOS login window can be shown at all, without
+    actually launching it. Used to decide whether it is worth paying for a
+    blocking signup-policy request before the window exists: the native window
+    resolves that policy itself, asynchronously, once it is on screen."""
+    return _macos_window_argv({}) is not None
 
 
 def _run_macos_window(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -474,8 +528,14 @@ def prompt_login(
     require_company_code: bool = False,
     start_in_register: bool = False,
     api_timeout: float = 20.0,
-) -> Optional[LoginRequest]:
-    """Show the Sign In / Register window. Returns None when dismissed."""
+) -> LoginPromptResult:
+    """Show the Sign In / Register window once.
+
+    Distinguishes an employee explicitly closing/cancelling a window that was
+    actually shown from no login UI backend being available on this machine at
+    all -- the caller needs that distinction to avoid treating a deliberate
+    "not now" the same as an unrecoverable failure.
+    """
     payload: Dict[str, Any] = {
         "title": title,
         "error": error,
@@ -498,36 +558,47 @@ def prompt_login(
     native = _run_macos_window(payload)
     if native is not None:
         action = native.get("action")
-        if action not in {ACTION_LOGIN, ACTION_REGISTER}:
-            return None
-        return LoginRequest(
-            action=str(action),
-            remember=bool(native.get("remember", True)),
-            session_payload=native,
-        )
+        if action in {ACTION_LOGIN, ACTION_REGISTER}:
+            return LoginPromptResult(
+                request=LoginRequest(
+                    action=str(action),
+                    remember=bool(native.get("remember", True)),
+                    session_payload=native,
+                )
+            )
+        # Any other action (including the expected "cancel") means a window was
+        # actually shown and the employee explicitly dismissed it.
+        return LoginPromptResult(cancelled=True)
 
     parsed = _run_tk(payload)
     if parsed is None:
         if platform.system() == "Darwin":
-            return _osascript_login(
+            request = _osascript_login(
                 title, error or "Sign in with your work email to start tracking."
             )
-        return None
+            # osascript always shows a real prompt, so a None here is a cancel,
+            # not an unavailable backend.
+            return LoginPromptResult(request=request, cancelled=request is None)
+        return LoginPromptResult(unavailable=True)
 
     action = parsed.get("action")
     if action not in {ACTION_LOGIN, ACTION_REGISTER}:
-        return None
+        # Tk's own close handler (WM_DELETE_WINDOW) leaves the result at its
+        # default {"action": "cancel"}, so this is also an explicit dismissal.
+        return LoginPromptResult(cancelled=True)
 
     email_value = str(parsed.get("email") or "").strip()
     password_value = str(parsed.get("password") or "")
     if not email_value or not password_value:
-        return None
+        return LoginPromptResult(cancelled=True)
 
-    return LoginRequest(
-        action=str(action),
-        email=email_value,
-        password=password_value,
-        name=str(parsed.get("name") or "").strip(),
-        company_code=str(parsed.get("companyCode") or "").strip(),
-        remember=bool(parsed.get("remember", True)),
+    return LoginPromptResult(
+        request=LoginRequest(
+            action=str(action),
+            email=email_value,
+            password=password_value,
+            name=str(parsed.get("name") or "").strip(),
+            company_code=str(parsed.get("companyCode") or "").strip(),
+            remember=bool(parsed.get("remember", True)),
+        )
     )

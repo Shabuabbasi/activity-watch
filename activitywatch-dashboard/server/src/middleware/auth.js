@@ -27,7 +27,14 @@ export async function requireAuth(req, _res, next) {
     // Best-effort last-used tracking.
     Session.updateOne({ _id: session._id }, { lastUsedAt: new Date() }).catch(() => {});
 
-    req.auth = { id: String(user._id), role: user.role, sessionId: session._id, user };
+    req.auth = {
+      id: String(user._id),
+      role: user.role,
+      sessionId: session._id,
+      user,
+      deviceId: session.deviceId || null,
+      kind: session.kind,
+    };
     next();
   } catch (error) {
     next(error);

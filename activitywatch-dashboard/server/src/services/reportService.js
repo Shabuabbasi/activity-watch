@@ -7,6 +7,7 @@ import {
   getTopApps,
   getTopWebsites,
   getProductivity,
+  getProductivityForUsers,
 } from "./activityService.js";
 import { formatDuration } from "../utils/time.js";
 import { getAttendance, getAttendanceForUsers } from "./attendanceService.js";
@@ -18,35 +19,39 @@ export async function buildReport({ scope, userId, from, to }) {
   }
 
   // Company-wide: one row per employee plus company totals.
+  //
+  // Previously this ran getProductivity (a getTopApps aggregate + a
+  // Category.find()) once per employee via an awaited call inside .map() — an
+  // N+1 pattern on top of the one already fixed in getAttendanceForUsers.
+  // getProductivityForUsers computes the same score/breakdown for every
+  // employee from one aggregation + one category lookup instead.
   const employees = await User.find({ role: "employee" }).lean();
-  const attendanceByUser = await getAttendanceForUsers({
-    userIds: employees.map((emp) => emp._id),
-    from,
-    to,
-  });
+  const userIds = employees.map((emp) => emp._id);
+  const [attendanceByUser, productivityByUser] = await Promise.all([
+    getAttendanceForUsers({ userIds, from, to }),
+    getProductivityForUsers(userIds, { from, to }),
+  ]);
 
-  const rows = await Promise.all(
-    employees.map(async (emp) => {
-      const match = buildMatch({ userId: emp._id, from, to });
-      const productivity = await getProductivity(match);
-      const attendance = attendanceByUser.get(String(emp._id));
-      return {
-        employee: emp.name,
-        email: emp.email,
-        // Tracked time, kept under the original column name for compatibility.
-        workingTime: formatDuration(attendance.trackedSeconds),
-        activeTime: formatDuration(attendance.activeSeconds),
-        idleTime: formatDuration(attendance.afkSeconds),
-        netWorkingTime: formatDuration(attendance.netWorkingSeconds),
-        confirmedIdleTime: formatDuration(attendance.confirmedIdleSeconds),
-        breakTime: formatDuration(attendance.breakSeconds),
-        meetingTime: formatDuration(attendance.meetingSeconds),
-        productivityScore: productivity.score,
-        workingSeconds: attendance.trackedSeconds,
-        netWorkingSeconds: attendance.netWorkingSeconds,
-      };
-    })
-  );
+  const rows = employees.map((emp) => {
+    const key = String(emp._id);
+    const productivity = productivityByUser.get(key);
+    const attendance = attendanceByUser.get(key);
+    return {
+      employee: emp.name,
+      email: emp.email,
+      // Tracked time, kept under the original column name for compatibility.
+      workingTime: formatDuration(attendance.trackedSeconds),
+      activeTime: formatDuration(attendance.activeSeconds),
+      idleTime: formatDuration(attendance.afkSeconds),
+      netWorkingTime: formatDuration(attendance.netWorkingSeconds),
+      confirmedIdleTime: formatDuration(attendance.confirmedIdleSeconds),
+      breakTime: formatDuration(attendance.breakSeconds),
+      meetingTime: formatDuration(attendance.meetingSeconds),
+      productivityScore: productivity.score,
+      workingSeconds: attendance.trackedSeconds,
+      netWorkingSeconds: attendance.netWorkingSeconds,
+    };
+  });
 
   return {
     scope,
@@ -93,9 +98,18 @@ async function buildEmployeeReport({ userId, from, to }) {
 
 // --- Exporters ---------------------------------------------------------------
 
+// Employee reports track apps and websites separately; combine them into one
+// labelled list (Application/Website + name + time) so exports show both.
+function buildExportRows(report) {
+  if (report.scope !== "employee") return report.rows || [];
+  const appRows = (report.rows || []).map((r) => ({ type: "Application", name: r.application, time: r.time }));
+  const webRows = (report.topWebsites || []).map((w) => ({ type: "Website", name: w.domain, time: w.time }));
+  return [...appRows, ...webRows];
+}
+
 export async function toCsv(report) {
-  const rows = report.rows?.length ? report.rows : [{ note: "No data for selected range" }];
-  return json2csv(rows);
+  const rows = buildExportRows(report);
+  return json2csv(rows.length ? rows : [{ note: "No data for selected range" }]);
 }
 
 export async function toXlsx(report) {
@@ -103,7 +117,7 @@ export async function toXlsx(report) {
   workbook.creator = "ActivityWatch Enterprise";
   const sheet = workbook.addWorksheet("Report");
 
-  const rows = report.rows || [];
+  const rows = buildExportRows(report);
   if (rows.length) {
     sheet.columns = Object.keys(rows[0]).map((key) => ({ header: key, key, width: 22 }));
     sheet.addRows(rows);
@@ -144,7 +158,7 @@ export function toPdf(report) {
       doc.moveDown(0.6);
     }
 
-    const rows = report.rows || [];
+    const rows = buildExportRows(report);
     if (rows.length) {
       const headers = Object.keys(rows[0]).filter((k) => !k.endsWith("Seconds") && k !== "seconds");
       doc.fontSize(12).text("Details").moveDown(0.3);

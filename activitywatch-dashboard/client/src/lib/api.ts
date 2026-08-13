@@ -29,10 +29,30 @@ interface RequestOptions {
   method?: string;
   body?: unknown;
   query?: Record<string, string | number | undefined>;
+  signal?: AbortSignal;
+}
+
+// Shared by request(), download(), and the live socket connection: on a 401 (or
+// an equivalent "your session is gone" signal from the socket), drop the stored
+// token and tell AuthProvider the session is gone so every screen reacts,
+// instead of each caller knowing about logout and handling it separately.
+export function handleUnauthorized() {
+  setToken(null);
+  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+}
+
+async function readErrorMessage(response: Response, fallback: string) {
+  try {
+    const data = await response.json();
+    if (typeof data?.error === "string" && data.error.trim()) return data.error;
+  } catch {
+    /* ignore */
+  }
+  return fallback;
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = "GET", body, query } = options;
+  const { method = "GET", body, query, signal } = options;
   const url = new URL(path, baseUrl());
   if (query) {
     for (const [key, value] of Object.entries(query)) {
@@ -49,21 +69,16 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
   });
 
   if (response.status === 401) {
-    setToken(null);
-    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-    throw new ApiError(401, "Session expired");
+    const message = await readErrorMessage(response, "Session expired");
+    if (token) handleUnauthorized();
+    throw new ApiError(401, message);
   }
   if (!response.ok) {
-    let message = `Request failed (${response.status})`;
-    try {
-      const data = await response.json();
-      message = data.error || message;
-    } catch {
-      /* ignore */
-    }
+    const message = await readErrorMessage(response, `Request failed (${response.status})`);
     throw new ApiError(response.status, message);
   }
 
@@ -80,6 +95,12 @@ export async function download(path: string, query: Record<string, string | numb
   const response = await fetch(url.toString(), {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
+
+  if (response.status === 401) {
+    const message = await readErrorMessage(response, "Session expired");
+    if (token) handleUnauthorized();
+    throw new ApiError(401, message);
+  }
   if (!response.ok) throw new ApiError(response.status, "Export failed");
 
   const blob = await response.blob();
@@ -98,7 +119,8 @@ export async function download(path: string, query: Record<string, string | numb
 }
 
 export const api = {
-  get: <T>(path: string, query?: RequestOptions["query"]) => request<T>(path, { query }),
+  get: <T>(path: string, query?: RequestOptions["query"], signal?: AbortSignal) =>
+    request<T>(path, { query, signal }),
   post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body }),
   put: <T>(path: string, body?: unknown) => request<T>(path, { method: "PUT", body }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body }),

@@ -1,6 +1,7 @@
 import { formatDuration, formatDurationExact } from "../lib/format";
 import type { EmployeeDashboard } from "../lib/types";
 import { StatCard } from "./ui";
+import { Icon } from "./icons";
 
 export function AttendanceStatCards({ data }: { data: EmployeeDashboard }) {
   return (
@@ -10,31 +11,37 @@ export function AttendanceStatCards({ data }: { data: EmployeeDashboard }) {
         value={formatDuration(data.netWorkingSeconds)}
         hint="tracked time minus confirmed idle and breaks"
         accent
+        icon={<Icon name="trendingUp" className="h-4.5 w-4.5" />}
       />
       <StatCard
         label="Tracked time"
         value={formatDuration(data.trackedSeconds)}
         hint="time the watchers observed; offline time is untracked"
+        icon={<Icon name="monitor" className="h-4.5 w-4.5" />}
       />
       <StatCard
         label="ActivityWatch active time"
         value={formatDurationExact(data.activeSeconds)}
         hint="matches ActivityWatch 'Time active' semantics (active input only)"
+        icon={<Icon name="pulse" className="h-4.5 w-4.5" />}
       />
       <StatCard
         label="Exact tracked time"
         value={formatDurationExact(data.trackedSeconds)}
         hint={`${Math.round(data.trackedSeconds).toLocaleString()} seconds`}
+        icon={<Icon name="clock" className="h-4.5 w-4.5" />}
       />
       <StatCard
         label="Confirmed idle"
         value={formatDuration(data.confirmedIdleSeconds)}
         hint={`${data.idleSessionCount} idle session${data.idleSessionCount === 1 ? "" : "s"}`}
+        icon={<Icon name="pauseCircle" className="h-4.5 w-4.5" />}
       />
       <StatCard
         label="Break time"
         value={formatDuration(data.breakSeconds)}
         hint={`${data.breakSessionCount} break${data.breakSessionCount === 1 ? "" : "s"}`}
+        icon={<Icon name="coffee" className="h-4.5 w-4.5" />}
       />
     </>
   );

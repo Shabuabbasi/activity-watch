@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { useActivityFeed } from "../lib/socket";
+import { useClientPagination } from "../lib/useClientPagination";
+import { DEFAULT_PAGE_SIZE } from "../lib/pagination";
 import { formatDuration, timeAgo } from "../lib/format";
 import type { ActivityEvent } from "../lib/types";
-import { SectionCard, EmptyState, Badge } from "./ui";
+import { SectionCard, EmptyState, Badge, TableSkeleton } from "./ui";
+import { Pagination } from "./Pagination";
 import { DomainLink } from "./DomainLink";
 
 function eventLabel(event: ActivityEvent): string {
@@ -47,35 +50,42 @@ export function LiveFeed({
     setEvents((current) => [event, ...current.filter((e) => e._id !== event._id)].slice(0, 100));
   });
 
+  const { page, setPage, pagedItems, total, pageSize } = useClientPagination(events, DEFAULT_PAGE_SIZE, loadPath);
+
   return (
     <SectionCard title={title} action={<Badge tone="online">live</Badge>}>
-      {events.length === 0 ? (
+      {loading ? (
+        <TableSkeleton rows={5} cols={2} />
+      ) : events.length === 0 ? (
         <EmptyState>No activity yet.</EmptyState>
       ) : (
-        <ul className="max-h-[420px] divide-y divide-[var(--color-border)] overflow-y-auto">
-          {events.map((event) => (
-            <li key={event._id} className="py-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <span className="truncate text-sm font-medium" title={event.data?.title || ""}>
-                  {eventLabel(event)}
-                </span>
-                <span className="shrink-0 text-xs text-[var(--color-muted)]">
-                  {timeAgo(event.eventTimestamp)}
-                </span>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--color-muted)]">
-                {showHost && <span className="tag">{event.userName || event.hostname}</span>}
-                {event.data?.domain && <DomainLink domain={event.data.domain} />}
-                {event.data?.title && event.data?.app && (
-                  <span className="truncate">{event.data.title}</span>
-                )}
-                {event.duration ? (
-                  <span className="ml-auto text-[var(--color-brand-2)]">{formatDuration(event.duration)}</span>
-                ) : null}
-              </div>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="divide-y divide-[var(--color-border)]">
+            {pagedItems.map((event) => (
+              <li key={event._id} className="py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="truncate text-sm font-medium" title={event.data?.title || ""}>
+                    {eventLabel(event)}
+                  </span>
+                  <span className="shrink-0 text-xs text-[var(--color-muted)]">
+                    {timeAgo(event.eventTimestamp)}
+                  </span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--color-muted)]">
+                  {showHost && <span className="tag">{event.userName || event.hostname}</span>}
+                  {event.data?.domain && <DomainLink domain={event.data.domain} />}
+                  {event.data?.title && event.data?.app && (
+                    <span className="truncate">{event.data.title}</span>
+                  )}
+                  {event.duration ? (
+                    <span className="ml-auto text-[var(--color-brand-2)]">{formatDuration(event.duration)}</span>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} />
+        </>
       )}
     </SectionCard>
   );

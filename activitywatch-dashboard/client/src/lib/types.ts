@@ -170,6 +170,7 @@ export interface IdleConfig {
   idleTimeoutSeconds: number;
   popupCountdownSeconds: number;
   popupEnabled: boolean;
+  allowUserQuit: boolean;
   passiveWorkMaxSeconds: number;
   offlineThresholdSeconds: number;
   meetingApps: string[];
@@ -255,8 +256,10 @@ export interface DeviceRow {
   lastSeen?: string;
   lastLoginAt?: string | null;
   online: boolean;
+  activeUser?: { id: string; name: string; email: string } | null;
+  activeSessionId?: string | null;
   employee?: { id: string; name: string; email: string } | null;
-  /** @deprecated Use employee — kept during rollout */
+  /** @deprecated Use activeUser — kept during rollout */
   assignedTo: { id: string; name: string; email: string } | null;
 }
 

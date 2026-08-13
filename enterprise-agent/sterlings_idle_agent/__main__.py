@@ -6,6 +6,7 @@ import argparse
 import logging
 import os
 import sys
+from logging.handlers import RotatingFileHandler
 from typing import Optional, Sequence
 
 from . import __version__
@@ -26,6 +27,12 @@ logger = logging.getLogger("sterlings_idle_agent")
 
 _LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s %(message)s"
 _LOG_DATE_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+# The agent runs continuously as a login item, so its log file has no natural
+# end; without a cap it grows for as long as the machine keeps the agent
+# installed. 5MB x 4 files is enough heartbeat/auth history for troubleshooting
+# without becoming a meaningful disk concern.
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_BACKUP_COUNT = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -92,8 +99,11 @@ def configure_logging(level: str) -> None:
         try:
             log_dir = state_dir()
             log_dir.mkdir(parents=True, exist_ok=True)
-            handler = logging.FileHandler(
-                str(log_dir / "idle-agent.log"), encoding="utf-8"
+            handler = RotatingFileHandler(
+                str(log_dir / "idle-agent.log"),
+                maxBytes=_LOG_MAX_BYTES,
+                backupCount=_LOG_BACKUP_COUNT,
+                encoding="utf-8",
             )
         except OSError:
             handler = logging.NullHandler()

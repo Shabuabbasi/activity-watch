@@ -22,5 +22,7 @@ const sessionSchema = new mongoose.Schema(
 
 // TTL index: expired access sessions are cleaned up automatically by MongoDB.
 sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+sessionSchema.index({ kind: 1, userId: 1 });
+sessionSchema.index({ kind: 1, deviceId: 1 });
 
 export const Session = mongoose.model("Session", sessionSchema);
