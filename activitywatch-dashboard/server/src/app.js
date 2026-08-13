@@ -21,7 +21,9 @@ export function createApp() {
   const app = express();
 
   app.set("trust proxy", 1);
-  app.use(helmet());
+  // CORP defaults to same-origin, which blocks the React app when it is on a
+  // different host (activity.sterlingstech.com → api-activity.sterlingstech.com).
+  app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(cors({ origin: env.clientOrigin }));
   app.use(express.json({ limit: "1mb" }));
   app.use(globalLimiter);
