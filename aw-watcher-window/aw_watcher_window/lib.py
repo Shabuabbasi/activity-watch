@@ -55,13 +55,23 @@ def get_current_window_windows() -> Optional[dict]:
             app = None
 
     title = windows.get_window_title(window_handle)
+    url = windows.get_browser_url(window_handle, app)
+    domain = None
+    if url:
+        domain = windows.get_browser_domain(url)
 
     if app is None:
         app = "unknown"
     if title is None:
         title = "unknown"
 
-    return {"app": app, "title": title}
+    data = {"app": app, "title": title}
+    if url is not None:
+        data["url"] = url
+    if domain is not None:
+        data["domain"] = domain
+
+    return data
 
 
 def get_current_window(strategy: Optional[str] = None) -> Optional[dict]:

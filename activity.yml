@@ -1,0 +1,178 @@
+# Build Sterlings Works Windows desktop agent (.zip + setup.exe)
+#
+# Trigger: Actions → "Enterprise Windows Agent" → Run workflow
+# Use branch: github_workflow/update-fix (or any branch with this workflow)
+#
+# Artifacts: sterlingsworks-agent-setup.exe + activitywatch-*-windows-*.zip
+
+name: Enterprise Windows Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend_url:
+        description: "Ingest URL written into employee aw-server.toml"
+        required: true
+        default: "http://208.110.71.151/api/events/ingest"
+      python_version:
+        description: "Python version"
+        required: true
+        default: "3.12"
+        type: choice
+        options:
+          - "3.11"
+          - "3.12"
+          - "3.13"
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build-windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      SKIP_SERVER_RUST: "true"
+      SKIP_WEBUI: "true"
+      BACKEND_URL: ${{ github.event.inputs.backend_url }}
+      AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+      PIP_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
+      PIP_BUILD_CONSTRAINT: ${{ github.workspace }}/scripts/enterprise/pip-constraints.txt
+      # Keep pip uninstall temp on the workspace drive (avoids WinError 17).
+      TEMP: ${{ github.workspace }}/.tmp
+      TMP: ${{ github.workspace }}/.tmp
+      TMPDIR: ${{ github.workspace }}/.tmp
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ github.event.inputs.python_version }}
+
+      - name: Set up Node (optional aw-webui)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Inno Setup + Poetry (system Python only)
+        run: |
+          mkdir -p "$TEMP"
+          choco install innosetup -y
+          python -m pip install -U pip
+          # Install poetry on the runner Python — NOT into the project venv.
+          # If poetry lives in the venv it loads charset-normalizer.pyd and Windows
+          # locks the file, so later poetry install cannot downgrade it.
+          python -m pip install 'setuptools>=78.1.1,<81' wheel 'poetry>=1.8,<2' 'packaging>=24.1,<25'
+          poetry --version
+          poetry config virtualenvs.create false
+
+      - name: Create aw-server static placeholder
+        run: |
+          mkdir -p aw-server/aw_server/static
+          cat > aw-server/aw_server/static/index.html <<'EOF'
+          <!DOCTYPE html><html><body>
+          <p>ActivityWatch server is running. Use the Sterlings Works dashboard.</p>
+          </body></html>
+          EOF
+
+      - name: Build
+        run: |
+          mkdir -p "$TEMP"
+          python -m venv .venv
+          # shellcheck disable=SC1091
+          source .venv/Scripts/activate
+          echo "==> Python: $(python --version)"
+          echo "==> Poetry: $(command -v poetry) ($(poetry --version))"
+          # Do NOT pip-install poetry into .venv
+          # Use python -m pip (bare `pip install -U pip` fails on Windows).
+          python -m pip install -U pip 'setuptools>=78.1.1,<81' wheel 'packaging>=24.1,<25'
+          # Enterprise agent uses Sterlings Works dashboard — skip aw-webui.
+          make build SKIP_SERVER_RUST=true SKIP_WEBUI=true
+
+      - name: Package (zip + setup)
+        run: |
+          mkdir -p "$TEMP"
+          # shellcheck disable=SC1091
+          source .venv/Scripts/activate
+          mkdir -p aw-server/aw_server/static
+          test -f aw-server/aw_server/static/index.html || echo '<html></html>' > aw-server/aw_server/static/index.html
+          make package SKIP_SERVER_RUST=true SKIP_WEBUI=true
+
+      - name: Ensure aw-server in dist (fallback)
+        run: |
+          mkdir -p "$TEMP"
+          # shellcheck disable=SC1091
+          source .venv/Scripts/activate
+          if [ ! -f dist/activitywatch/aw-server/aw-server.exe ] && [ ! -f dist/activitywatch/aw-server/aw-server ]; then
+            echo "aw-server missing from package — building with pyinstaller directly"
+            (cd aw-server && pyinstaller aw-server.spec --clean --noconfirm)
+            mkdir -p dist/activitywatch
+            rm -rf dist/activitywatch/aw-server
+            cp -R aw-server/dist/aw-server dist/activitywatch/aw-server
+          fi
+          ls -la dist/activitywatch | head -40
+
+      - name: Package Activity Check agent
+        run: |
+          mkdir -p "$TEMP"
+          # shellcheck disable=SC1091
+          source .venv/Scripts/activate
+          python -m pip install -U pyinstaller
+          rm -f dist/activitywatch/sterlings-idle-agent.exe
+          python -m PyInstaller \
+            --clean --noconfirm --onefile --windowed \
+            --name sterlings-idle-agent \
+            --paths enterprise-agent \
+            --distpath dist/activitywatch \
+            --workpath .tmp/sterlings-idle-agent \
+            --specpath .tmp \
+            enterprise-agent/windows_entry.py
+          test -f dist/activitywatch/sterlings-idle-agent.exe
+
+      - name: Build Sterlings Works setup.exe
+        shell: pwsh
+        env:
+          BACKEND_URL: ${{ github.event.inputs.backend_url }}
+          AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+        run: |
+          $version = bash scripts/package/getversion.sh --strip-v
+          if (-not $version) { $version = "0.14.0" }
+          $env:AW_VERSION = $version
+          $apiUrl = $env:BACKEND_URL.TrimEnd("/") -replace "/api/events/ingest$", ""
+          $idleConfig = [ordered]@{
+            apiUrl = $apiUrl
+            awUrl = "http://localhost:5600"
+            logLevel = "INFO"
+          }
+          if ($env:AGENT_TOKEN) { $idleConfig["agentToken"] = $env:AGENT_TOKEN }
+          $idleConfigJson = $idleConfig | ConvertTo-Json
+          [IO.File]::WriteAllText(
+            (Join-Path $PWD "dist\idle-agent.json"),
+            $idleConfigJson,
+            (New-Object Text.UTF8Encoding $false)
+          )
+          Write-Host "AW_VERSION=$env:AW_VERSION BACKEND_URL=$env:BACKEND_URL"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup ISCC.exe not found at $iscc"
+          }
+          & $iscc "scripts\enterprise\sterlingsworks-setup.iss"
+          Get-ChildItem dist\*.exe | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sterlingsworks-windows-agent
+          # Only the employee installer — zip/stock setup are large and optional.
+          path: dist/sterlingsworks-agent-setup.exe
+          if-no-files-found: error
+          retention-days: 3

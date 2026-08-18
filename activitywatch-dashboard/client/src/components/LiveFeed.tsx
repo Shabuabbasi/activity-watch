@@ -43,10 +43,7 @@ export function LiveFeed(props: LiveFeedProps) {
     api
       .get<ActivityEvent[]>(loadPath)
       .then((data) => !cancelled && setEvents(data))
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
