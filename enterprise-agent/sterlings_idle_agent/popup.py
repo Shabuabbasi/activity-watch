@@ -30,6 +30,13 @@ logger = logging.getLogger(__name__)
 _AGENT_ROOT = Path(__file__).resolve().parent.parent
 _MACOS_COUNTDOWN_BINARY = _AGENT_ROOT / "bin" / "macos-countdown-alert"
 
+
+def _helper_env():
+    env = os.environ.copy()
+    env.pop("XPC_SERVICE_NAME", None)
+    return env
+
+
 DEFAULT_TITLE = "Activity Check"
 DEFAULT_MESSAGE = "You have been inactive for a while.\nAre you still working?"
 DEFAULT_CONTINUE_LABEL = "Continue Working"
@@ -435,6 +442,7 @@ def _run_process(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=_helper_env(),
             **popen_options,
         )
     except OSError as exc:

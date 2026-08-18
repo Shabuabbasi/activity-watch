@@ -29,6 +29,12 @@ _MACOS_STATUS_BINARY = _AGENT_ROOT / "bin" / "macos-status-menu"
 _MACOS_STATUS_SOURCE = _AGENT_ROOT / "macos_status_menu.swift"
 
 
+def _helper_env():
+    env = os.environ.copy()
+    env.pop("XPC_SERVICE_NAME", None)
+    return env
+
+
 def _helper_argv() -> Optional[List[str]]:
     if sys.platform != "darwin":
         return None
@@ -69,6 +75,7 @@ class StatusMenuController:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                env=_helper_env(),
             )
             logger.info("Status menu started (pid %s)", self._proc.pid)
         except OSError as exc:

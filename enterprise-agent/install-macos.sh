@@ -128,13 +128,16 @@ build_swift_helper macos_status_menu.swift macos-status-menu \
 
 # Merge the requested settings into the existing config so a re-install does not
 # silently discard a token or hostname that was set on a previous run.
-CONFIG_PATH="$CONFIG_PATH" \
+CONFIG_PATH="$CONFIG_PATH" AGENT_DIR="$AGENT_DIR" \
 API_URL="$API_URL" AGENT_TOKEN="$AGENT_TOKEN" AW_URL="$AW_URL" \
 HOSTNAME_OVERRIDE="$HOSTNAME_OVERRIDE" INTERVAL="$INTERVAL" LOG_LEVEL="$LOG_LEVEL" \
 "$PYTHON_BIN" - <<'PYEOF' || die "could not write $CONFIG_PATH"
 import json
 import os
 import sys
+
+sys.path.insert(0, os.environ["AGENT_DIR"])
+from sterlings_idle_agent.config import derive_dashboard_url
 
 path = os.environ["CONFIG_PATH"]
 try:
@@ -167,12 +170,14 @@ if interval:
 
 config.setdefault("apiUrl", "http://localhost:4000")
 config.setdefault("awUrl", "http://localhost:5600")
+config["dashboardUrl"] = derive_dashboard_url(config["apiUrl"], config.get("dashboardUrl"))
 
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(config, handle, indent=2, sort_keys=True)
     handle.write("\n")
 os.chmod(path, 0o600)
 print("apiUrl = {}".format(config["apiUrl"]))
+print("dashboardUrl = {}".format(config["dashboardUrl"]))
 PYEOF
 
 sed \

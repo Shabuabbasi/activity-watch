@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useActivityFeed } from "../lib/socket";
 import { useClientPagination } from "../lib/useClientPagination";
@@ -32,6 +32,8 @@ export function LiveFeed({
   const initialEvents = useMemo(() => initial ?? [], [initial]);
   const [events, setEvents] = useState<ActivityEvent[]>(initialEvents);
   const [loading, setLoading] = useState(false);
+  const filterUserIdRef = useRef(userId);
+  filterUserIdRef.current = userId;
 
   useEffect(() => {
     if (!loadPath) return;
@@ -51,7 +53,8 @@ export function LiveFeed({
   }, [loadPath, initialEvents]);
 
   useActivityFeed((event) => {
-    if (userId && String(event.userId) !== userId) return;
+    const onlyFor = filterUserIdRef.current;
+    if (onlyFor && String(event.userId ?? "") !== onlyFor) return;
     setEvents((current) => [event, ...current.filter((e) => e._id !== event._id)].slice(0, 100));
   });
 

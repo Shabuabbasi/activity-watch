@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from sterlings_idle_agent import launch_agent, session_control
+from sterlings_idle_agent.config import derive_dashboard_url
 
 
 class SessionControlTests(unittest.TestCase):
@@ -42,6 +43,40 @@ class SessionControlTests(unittest.TestCase):
             session_control.request_quit(data_dir, reason="status-menu")
             self.assertTrue(session_control.consume_quit_request(data_dir))
             self.assertFalse(session_control.consume_quit_request(data_dir))
+
+
+class DashboardUrlTests(unittest.TestCase):
+    def test_local_api_uses_vite_dev_server(self) -> None:
+        self.assertEqual(
+            derive_dashboard_url("http://localhost:4000"),
+            "http://localhost:5173",
+        )
+
+    def test_production_api_strips_api_prefix(self) -> None:
+        self.assertEqual(
+            derive_dashboard_url("https://api-activity.sterlingstech.com"),
+            "https://activity.sterlingstech.com",
+        )
+
+    def test_ignores_leftover_localhost_dashboard_on_production_api(self) -> None:
+        self.assertEqual(
+            derive_dashboard_url(
+                "https://api-activity.sterlingstech.com",
+                "http://localhost:5173",
+            ),
+            "https://activity.sterlingstech.com",
+        )
+
+    def test_normalize_url_collapses_doubled_https(self) -> None:
+        from sterlings_idle_agent.config import normalize_url
+
+        self.assertEqual(
+            normalize_url(
+                "https://https://api-activity.sterlingstech.com",
+                default="",
+            ),
+            "https://api-activity.sterlingstech.com",
+        )
 
 
 class LaunchAgentTests(unittest.TestCase):

@@ -46,6 +46,26 @@ let windowTitle = payloadString("title", "Sterlings Works")
 let initialAllowRegister = payloadBool("allowRegister", false)
 let initialRequireCompanyCode = payloadBool("requireCompanyCode", false)
 let requestTimeout = (payload["timeout"] as? Double) ?? 20
+let agentUserAgent = "sterlings-idle-agent/macos-login-window"
+
+func makeAPIURL(path: String) -> URL? {
+    guard var components = URLComponents(string: apiBase),
+          let host = components.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !host.isEmpty,
+          host.lowercased() != "http",
+          host.lowercased() != "https"
+    else { return nil }
+    let trimmedPath = path.hasPrefix("/") ? path : "/" + path
+    if components.path.isEmpty || components.path == "/" {
+        components.path = trimmedPath
+    } else {
+        let basePath = components.path.hasSuffix("/")
+            ? String(components.path.dropLast())
+            : components.path
+        components.path = basePath + trimmedPath
+    }
+    return components.url
+}
 
 // MARK: - Style
 
@@ -216,13 +236,7 @@ final class GradientButton: NSButton {
 
     func setTitle(_ value: String) {
         text = value
-        attributedTitle = NSAttributedString(
-            string: value,
-            attributes: [
-                .foregroundColor: NSColor.white,
-                .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
-            ]
-        )
+        refreshTitle()
     }
 
     /// `.btn-primary:disabled` drops to 50% opacity.
@@ -230,8 +244,18 @@ final class GradientButton: NSButton {
         didSet {
             isEnabled = !busy
             alphaValue = busy ? 0.5 : 1
-            setTitle(busy ? "Please wait..." : text)
+            refreshTitle()
         }
+    }
+
+    private func refreshTitle() {
+        attributedTitle = NSAttributedString(
+            string: busy ? "Please wait..." : text,
+            attributes: [
+                .foregroundColor: NSColor.white,
+                .font: NSFont.systemFont(ofSize: 14, weight: .semibold),
+            ]
+        )
     }
 
     override func resetCursorRects() {
@@ -640,7 +664,8 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     /// blocking first paint. Fails soft: if the request errors out or times
     /// out, the footer just stays hidden, same as a "no signup" answer.
     private func loadSignupPolicy() {
-        guard let url = URL(string: apiBase + "/api/agent/config"), !apiBase.isEmpty else {
+        guard let url = makeAPIURL(path: "/api/agent/config") else {
+            fputs("login-window: missing or invalid apiBase=\(apiBase)\n", stderr)
             policyResolved = true
             render()
             return
@@ -648,6 +673,8 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = requestTimeout
+        request.setValue(agentUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
 
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             var resolvedAllowRegister = false
@@ -813,13 +840,17 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         body: [String: Any],
         completion: @escaping (Int, [String: Any]?, String?) -> Void
     ) {
-        guard let url = URL(string: apiBase + path) else {
+        guard let url = makeAPIURL(path: path) else {
+            fputs("login-window: cannot build URL apiBase=\(apiBase) path=\(path)\n", stderr)
             return completion(0, nil, "invalid server URL")
         }
+        fputs("login-window POST \(url.absoluteString)\n", stderr)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = requestTimeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(agentUserAgent, forHTTPHeaderField: "User-Agent")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
