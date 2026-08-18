@@ -11,6 +11,7 @@ const PRESENTATION: Record<ActivityState, { label: string; tone: BadgeTone }> = 
   possible_idle: { label: "Possibly idle", tone: "warning" },
   confirmed_idle: { label: "Idle", tone: "danger" },
   break: { label: "On break", tone: "caution" },
+  left: { label: "Left (untracked)", tone: "offline" },
   offline: { label: "Offline (untracked)", tone: "offline" },
 };
 

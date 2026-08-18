@@ -9,6 +9,7 @@ import { Session } from "../models/Session.js";
 import { recordAudit } from "../models/AuditLog.js";
 import { hashPassword } from "../utils/password.js";
 import { resolveRange } from "../utils/time.js";
+import { normalizeWorkSchedule } from "../utils/workSchedule.js";
 import { requireAuth } from "../middleware/auth.js";
 import { requireRole } from "../middleware/rbac.js";
 import { validate } from "../middleware/validate.js";
@@ -35,11 +36,34 @@ const rangeSchema = z.object({
   hostname: z.string().min(1).max(300).optional(),
 });
 
+const hhmmOrEmpty = z
+  .union([z.string(), z.null()])
+  .optional()
+  .transform((value) => {
+    if (value == null) return undefined;
+    const trimmed = String(value).trim();
+    return trimmed === "" ? null : trimmed;
+  });
+
+function applyWorkSchedule(body) {
+  if (!("workStartTime" in body) && !("workEndTime" in body)) return body;
+  try {
+    const schedule = normalizeWorkSchedule(body.workStartTime, body.workEndTime);
+    body.workStartTime = schedule?.workStartTime || null;
+    body.workEndTime = schedule?.workEndTime || null;
+  } catch (error) {
+    throw new ApiError(400, error.message);
+  }
+  return body;
+}
+
 const createUserSchema = z.object({
   email: z.string().email(),
   password: z.string().min(8),
   name: z.string().min(1),
   role: z.enum(["admin", "employee"]).default("employee"),
+  workStartTime: hhmmOrEmpty,
+  workEndTime: hhmmOrEmpty,
 });
 
 const updateUserSchema = z.object({
@@ -48,6 +72,8 @@ const updateUserSchema = z.object({
   status: z.enum(["active", "disabled"]).optional(),
   password: z.string().min(8).optional(),
   permissions: z.object({ canViewFullUrls: z.boolean() }).partial().optional(),
+  workStartTime: hhmmOrEmpty,
+  workEndTime: hhmmOrEmpty,
 });
 
 const assignSchema = z.object({
@@ -103,11 +129,14 @@ adminRouter.get("/users", async (_req, res, next) => {
 adminRouter.post("/users", validate(createUserSchema), async (req, res, next) => {
   try {
     const { email, password, name, role } = req.body;
+    applyWorkSchedule(req.body);
     const user = await User.create({
       email: email.toLowerCase(),
       name,
       role,
       passwordHash: await hashPassword(password),
+      workStartTime: req.body.workStartTime ?? null,
+      workEndTime: req.body.workEndTime ?? null,
     });
     recordAudit({ userId: req.auth.id, action: "user.create", req, meta: { targetId: user._id, role } });
     res.status(201).json(user.toSafeJSON());
@@ -138,6 +167,22 @@ adminRouter.patch("/users/:id", validate(updateUserSchema), async (req, res, nex
     assertObjectId(req.params.id);
     const update = { ...req.body };
     await assertNotLastActiveAdmin(req.params.id, update);
+    const current = await User.findById(req.params.id).select("workStartTime workEndTime").lean();
+    if (!current) throw new ApiError(404, "User not found");
+    const hasStart = Object.prototype.hasOwnProperty.call(update, "workStartTime");
+    const hasEnd = Object.prototype.hasOwnProperty.call(update, "workEndTime");
+    if (hasStart || hasEnd) {
+      try {
+        const schedule = normalizeWorkSchedule(
+          hasStart ? update.workStartTime : current.workStartTime,
+          hasEnd ? update.workEndTime : current.workEndTime
+        );
+        update.workStartTime = schedule?.workStartTime || null;
+        update.workEndTime = schedule?.workEndTime || null;
+      } catch (error) {
+        throw new ApiError(400, error.message);
+      }
+    }
     const passwordReset = Boolean(update.password);
     if (update.password) {
       update.passwordHash = await hashPassword(update.password);

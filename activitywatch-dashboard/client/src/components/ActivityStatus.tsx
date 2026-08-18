@@ -12,6 +12,7 @@ const STATE_NOTES: Record<ActivityState, string> = {
   possible_idle: "No input for a while. Still counted as working time until it is confirmed.",
   confirmed_idle: "Confirmed idle. This time is deducted from working time.",
   break: "On an intentional break. This time is deducted from working time.",
+  left: "Outside work hours, signed out, or past an idle/break cap. This time is untracked.",
   offline: "The device is not reporting. This time is untracked, neither working nor idle.",
 };
 
@@ -50,7 +51,7 @@ export function ActivityStatus({ view, children }: { view: ActivityView | null; 
             </span>
           )}
         </Axis>
-        {view.activityState !== "offline" && foreground && (
+        {view.activityState !== "offline" && view.activityState !== "left" && foreground && (
           <Axis label="Foreground">
             <span className="max-w-[280px] truncate" title={view.foreground.title || foreground}>
               {view.foreground.app || foreground}

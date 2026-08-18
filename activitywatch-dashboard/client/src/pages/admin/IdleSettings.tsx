@@ -21,7 +21,9 @@ type NumericField =
   | "passiveThresholdSeconds"
   | "idleTimeoutSeconds"
   | "popupCountdownSeconds"
-  | "offlineThresholdSeconds";
+  | "offlineThresholdSeconds"
+  | "idleMaxSeconds"
+  | "breakMaxSeconds";
 
 type ListField = "meetingApps" | "meetingTitles" | "readingApps" | "readingTitles";
 
@@ -60,6 +62,20 @@ const NUMERIC_FIELDS: Array<{ field: NumericField; label: string; min: number; m
     max: 3600,
     help: "No heartbeat for this long marks a device offline. Offline time is untracked, never idle or working.",
   },
+  {
+    field: "idleMaxSeconds",
+    label: "Idle maximum",
+    min: 60,
+    max: 28800,
+    help: "A confirmed idle session closes after this long. Remaining time is Left / untracked, not idle.",
+  },
+  {
+    field: "breakMaxSeconds",
+    label: "Break maximum",
+    min: 60,
+    max: 28800,
+    help: "A break session closes after this long. Remaining time is Left / untracked, not break.",
+  },
 ];
 
 const LIST_FIELDS: Array<{ field: ListField; label: string; help: string }> = [
@@ -75,6 +91,8 @@ function toFieldValues(config: IdleConfig): FieldValues {
     idleTimeoutSeconds: String(config.idleTimeoutSeconds),
     popupCountdownSeconds: String(config.popupCountdownSeconds),
     offlineThresholdSeconds: String(config.offlineThresholdSeconds),
+    idleMaxSeconds: String(config.idleMaxSeconds ?? 1800),
+    breakMaxSeconds: String(config.breakMaxSeconds ?? 3600),
     meetingApps: config.meetingApps.join("\n"),
     meetingTitles: config.meetingTitles.join("\n"),
     readingApps: config.readingApps.join("\n"),
@@ -140,7 +158,7 @@ function validate(
 }
 
 function stateCaption(state: ActivityState): string {
-  if (state === "offline") return "untracked";
+  if (state === "offline" || state === "left") return "untracked";
   return isWorkingState(state) ? "working" : "deducted";
 }
 
@@ -410,6 +428,7 @@ function PolicyFlow({ values }: { values: FieldValues }) {
     { label: "Possibly idle", tone: "warning", caption: `after ${formatDuration(passive)}` },
     { label: "Activity check", tone: "info", caption: `at ${formatDuration(idle)} total` },
     { label: "Confirmed idle", tone: "danger", caption: `no answer in ${formatDuration(countdown)}` },
+    { label: "Left", tone: "offline", caption: `idle cap ${formatDuration(Number(values.idleMaxSeconds) || 0)}` },
   ];
 
   return (
@@ -435,6 +454,10 @@ function PolicyFlow({ values }: { values: FieldValues }) {
         <span className="tag">
           No heartbeat {formatDuration(offline)} → <span className="font-medium text-[var(--color-ink)]">Offline</span>{" "}
           (untracked)
+        </span>
+        <span className="tag">
+          Break cap {formatDuration(Number(values.breakMaxSeconds) || 0)} →{" "}
+          <span className="font-medium text-[var(--color-ink)]">Left</span> (untracked)
         </span>
       </div>
     </div>

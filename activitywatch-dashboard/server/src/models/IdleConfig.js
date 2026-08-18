@@ -50,6 +50,18 @@ const idleConfigSchema = new mongoose.Schema(
       min: 60,
       max: 3600,
     },
+    idleMaxSeconds: {
+      type: Number,
+      default: DEFAULT_IDLE_CONFIG.idleMaxSeconds,
+      min: 60,
+      max: 28800,
+    },
+    breakMaxSeconds: {
+      type: Number,
+      default: DEFAULT_IDLE_CONFIG.breakMaxSeconds,
+      min: 60,
+      max: 28800,
+    },
 
     // Substring matchers (case-insensitive). *Apps match the application name,
     // *Titles match the window title or browser URL.

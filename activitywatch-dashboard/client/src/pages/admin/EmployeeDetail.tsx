@@ -179,6 +179,17 @@ export function EmployeeDetail() {
                     {actionBusy === "fullUrls" ? "Saving…" : detail.data.permissions.canViewFullUrls ? "Revoke" : "Grant"}
                   </button>
                 </div>
+                <div className="space-y-1 border-t border-[var(--color-border)] pt-3">
+                  <p className="font-medium">Work hours</p>
+                  <p className="text-sm">
+                    {detail.data.workStartTime && detail.data.workEndTime
+                      ? `${detail.data.workStartTime} – ${detail.data.workEndTime}`
+                      : "Not set (24-hour tracking)"}
+                  </p>
+                  <p className="text-xs text-[var(--color-muted)]">
+                    Employees set this themselves in their Settings page.
+                  </p>
+                </div>
                 <div>
                   <p className="mb-1 text-[var(--color-muted)]">Assigned devices</p>
                   {detail.data.devices.length ? (

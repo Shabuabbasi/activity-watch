@@ -165,7 +165,12 @@ export function Employees() {
 }
 
 function CreateUserForm({ onCreated }: { onCreated: () => void }) {
-  const [form, setForm] = useState({ name: "", email: "", password: "", role: "employee" });
+  const [form, setForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    role: "employee",
+  });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 

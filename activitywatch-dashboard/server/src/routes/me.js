@@ -2,7 +2,10 @@ import { Router } from "express";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
+import { ApiError } from "../middleware/error.js";
+import { recordAudit } from "../models/AuditLog.js";
 import { resolveRange } from "../utils/time.js";
+import { normalizeWorkSchedule } from "../utils/workSchedule.js";
 import {
   buildMatch,
   getTopApps,
@@ -87,6 +90,46 @@ meRouter.get("/productivity", validate(rangeSchema, "query"), async (req, res, n
   try {
     const { userId, from, to } = scope(req);
     res.json(await getProductivity(buildMatch({ userId, from, to })));
+  } catch (error) {
+    next(error);
+  }
+});
+
+const hhmmOrEmpty = z
+  .union([z.string(), z.null()])
+  .optional()
+  .transform((value) => {
+    if (value == null) return null;
+    const trimmed = String(value).trim();
+    return trimmed === "" ? null : trimmed;
+  });
+
+const workHoursSchema = z.object({
+  workStartTime: hhmmOrEmpty,
+  workEndTime: hhmmOrEmpty,
+});
+
+// Employees set their own workday so admins do not have to enter hours for
+// every account. Empty start and end keep 24-hour tracking.
+meRouter.patch("/work-hours", validate(workHoursSchema), async (req, res, next) => {
+  try {
+    const user = req.auth.user;
+    let schedule;
+    try {
+      schedule = normalizeWorkSchedule(req.body.workStartTime, req.body.workEndTime);
+    } catch (error) {
+      throw new ApiError(400, error.message);
+    }
+    user.workStartTime = schedule?.workStartTime || null;
+    user.workEndTime = schedule?.workEndTime || null;
+    await user.save();
+    recordAudit({
+      userId: user._id,
+      action: "me.work-hours.update",
+      req,
+      meta: { workStartTime: user.workStartTime, workEndTime: user.workEndTime },
+    });
+    res.json({ user: user.toSafeJSON() });
   } catch (error) {
     next(error);
   }

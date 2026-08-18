@@ -4,6 +4,8 @@ import { resolveConfig, resolveConfigForUser } from "./configService.js";
 import * as intervals from "../utils/intervals.js";
 import * as idleSessionRepository from "../repositories/idleSessionRepository.js";
 import * as breakSessionRepository from "../repositories/breakSessionRepository.js";
+import { User } from "../models/User.js";
+import { workWindowsInRange, scheduleTimeZone } from "../utils/workSchedule.js";
 
 // Working time = credited time - confirmed idle - breaks.
 //
@@ -21,6 +23,40 @@ import * as breakSessionRepository from "../repositories/breakSessionRepository.
 // The subtraction is done on intervals, which is what keeps the figures coherent: a
 // confirmed idle session that overlaps time which was never credited cannot push net
 // working time below the work that actually happened.
+export function clipCreditToWindows(credit = {}, windows = []) {
+  const src = {
+    active: credit.active || [],
+    afk: credit.afk || [],
+    passive: credit.passive || [],
+    meetings: credit.meetings || [],
+    credited: credit.credited || [],
+  };
+  if (!windows.length) return src;
+  return {
+    active: intervals.intersect(src.active, windows),
+    afk: intervals.intersect(src.afk, windows),
+    passive: intervals.intersect(src.passive, windows),
+    meetings: intervals.intersect(src.meetings, windows),
+    credited: intervals.intersect(src.credited, windows),
+  };
+}
+
+function clipIntervalsToWindows(list, windows) {
+  if (!windows.length) return list;
+  return intervals.intersect(list, windows);
+}
+
+function windowsForUser(user, from, to) {
+  if (!user?.workStartTime || !user?.workEndTime) return [];
+  return workWindowsInRange({
+    from,
+    to,
+    workStartTime: user.workStartTime,
+    workEndTime: user.workEndTime,
+    timeZone: scheduleTimeZone(),
+  });
+}
+
 export function computeAttendance({ credit, idle = [], breaks = [], from = null, to = null }) {
   const inRange = (list) => intervals.clip(list, from, to);
 
@@ -80,16 +116,18 @@ export async function getAttendance({ userId, from, to, now = new Date() }) {
   const match = buildMatch({ userId, from, to });
   const config = await resolveConfigForUser(userId);
 
-  const [credit, idleSessions, breakSessions] = await Promise.all([
+  const [credit, idleSessions, breakSessions, user] = await Promise.all([
     getWorkCredit(match, config),
     idleSessionRepository.findOverlapping({ userIds: [userId], from, to }),
     breakSessionRepository.findOverlapping({ userIds: [userId], from, to }),
+    User.findById(userId).select("workStartTime workEndTime").lean(),
   ]);
 
+  const windows = windowsForUser(user, from, to);
   const totals = computeAttendance({
-    credit,
-    idle: sessionIntervals(idleSessions, now),
-    breaks: sessionIntervals(breakSessions, now),
+    credit: clipCreditToWindows(credit, windows),
+    idle: clipIntervalsToWindows(sessionIntervals(idleSessions, now), windows),
+    breaks: clipIntervalsToWindows(sessionIntervals(breakSessions, now), windows),
     from,
     to,
   });
@@ -115,12 +153,14 @@ export async function getAttendanceForUsers({ userIds, from, to, now = new Date(
   if (!userIds.length) return new Map();
 
   const config = await resolveConfig(null);
-  const [creditByUser, idleSessions, breakSessions] = await Promise.all([
+  const [creditByUser, idleSessions, breakSessions, users] = await Promise.all([
     getWorkCreditForUsers(userIds, { from, to }, config),
     idleSessionRepository.findOverlapping({ userIds, from, to }),
     breakSessionRepository.findOverlapping({ userIds, from, to }),
+    User.find({ _id: { $in: userIds } }).select("workStartTime workEndTime").lean(),
   ]);
 
+  const usersById = new Map(users.map((user) => [String(user._id), user]));
   const idleByUser = groupByUser(idleSessions);
   const breakByUser = groupByUser(breakSessions);
 
@@ -129,11 +169,12 @@ export async function getAttendanceForUsers({ userIds, from, to, now = new Date(
     const credit = creditByUser.get(key);
     const idle = idleByUser.get(key) || [];
     const breaks = breakByUser.get(key) || [];
+    const windows = windowsForUser(usersById.get(key), from, to);
 
     const totals = computeAttendance({
-      credit,
-      idle: sessionIntervals(idle, now),
-      breaks: sessionIntervals(breaks, now),
+      credit: clipCreditToWindows(credit || {}, windows),
+      idle: clipIntervalsToWindows(sessionIntervals(idle, now), windows),
+      breaks: clipIntervalsToWindows(sessionIntervals(breaks, now), windows),
       from,
       to,
     });

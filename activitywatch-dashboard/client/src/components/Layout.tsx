@@ -28,7 +28,13 @@ const EMPLOYEE_NAV: NavGroup[] = [
       { to: "/websites", label: "Websites", icon: "globe" },
     ],
   },
-  { title: "Workspace", items: [{ to: "/reports", label: "Reports", icon: "report" }] },
+  {
+    title: "Workspace",
+    items: [
+      { to: "/reports", label: "Reports", icon: "report" },
+      { to: "/settings", label: "Settings", icon: "cog" },
+    ],
+  },
 ];
 
 const ADMIN_NAV: NavGroup[] = [
