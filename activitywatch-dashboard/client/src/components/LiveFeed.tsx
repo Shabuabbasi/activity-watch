@@ -9,6 +9,16 @@ import { SectionCard, EmptyState, Badge, TableSkeleton } from "./ui";
 import { Pagination } from "./Pagination";
 import { DomainLink } from "./DomainLink";
 
+type LiveFeedProps = {
+  loadPath?: string;
+  initial?: ActivityEvent[];
+  showHost?: boolean;
+  title?: string;
+  // Named this way (and read as props.filterUserId) so the production minifier
+  // cannot drop a `userId` destructure binding and leave a bare global `userId`.
+  filterUserId?: string;
+};
+
 function eventLabel(event: ActivityEvent): string {
   if (event.data?.app) return event.data.app;
   if (event.data?.status) return event.data.status === "afk" ? "Away (AFK)" : "Active";
@@ -16,24 +26,14 @@ function eventLabel(event: ActivityEvent): string {
   return event.client;
 }
 
-export function LiveFeed({
-  loadPath,
-  initial,
-  showHost = false,
-  title = "Live activity",
-  userId,
-}: {
-  loadPath?: string;
-  initial?: ActivityEvent[];
-  showHost?: boolean;
-  title?: string;
-  userId?: string;
-}) {
+export function LiveFeed(props: LiveFeedProps) {
+  const { loadPath, initial, showHost = false, title = "Live activity" } = props;
+  const filterUserId = props.filterUserId;
   const initialEvents = useMemo(() => initial ?? [], [initial]);
   const [events, setEvents] = useState<ActivityEvent[]>(initialEvents);
   const [loading, setLoading] = useState(false);
-  const filterUserIdRef = useRef(userId);
-  filterUserIdRef.current = userId;
+  const filterUserIdRef = useRef(filterUserId);
+  filterUserIdRef.current = filterUserId;
 
   useEffect(() => {
     if (!loadPath) return;
