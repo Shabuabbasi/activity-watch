@@ -18,13 +18,10 @@ interface UseApiOptions {
 // Lightweight data-fetching hook. Re-runs whenever `deps` change.
 //
 // `fn` receives an AbortSignal that fires when the request is superseded (deps
-// changed or the component unmounted) before it settled. Without this, a
-// stale request's *result* was already ignored via the `cancelled` flag below,
-// but the underlying HTTP request kept running to completion on the wire and
-// the server kept doing the work for a response nobody would use — most
-// noticeable when deps change quickly (e.g. clicking through employees, or
-// switching report period/scope repeatedly). `cancelled` is kept alongside
-// the signal as a fallback for any `fn` that does not forward it to `fetch`.
+// changed, an explicit reload(), or the component unmounted) before it settled.
+// Soft reloads (the poll interval, live presence) do not abort: overlapping
+// calls are coalesced so a slow dashboard query can finish instead of being
+// cancelled by the next socket event.
 export function useApi<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   deps: unknown[],
@@ -37,13 +34,25 @@ export function useApi<T>(
   const silentRef = useRef(false);
   const dataRef = useRef<T | null>(null);
   dataRef.current = data;
+  const inFlightRef = useRef(false);
+  const pendingSoftRef = useRef(false);
+  const generationRef = useRef(0);
+  const runRef = useRef<(signal: AbortSignal) => Promise<T>>(fn);
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const run = useCallback(fn, deps);
 
   useEffect(() => {
     const controller = new AbortController();
+    const generation = ++generationRef.current;
+    inFlightRef.current = true;
+    pendingSoftRef.current = false;
     let cancelled = false;
+    // Period / filter changes must not inherit a queued silent refresh.
+    if (runRef.current !== run) {
+      runRef.current = run;
+      silentRef.current = false;
+    }
     const silent = silentRef.current;
     silentRef.current = false;
 
@@ -54,17 +63,32 @@ export function useApi<T>(
 
     run(controller.signal)
       .then((result) => {
-        if (!cancelled) setData(result);
+        if (cancelled || generation !== generationRef.current) return;
+        setData(result);
       })
       .catch((err) => {
-        if (cancelled || (err instanceof DOMException && err.name === "AbortError")) return;
+        if (cancelled || generation !== generationRef.current) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
         // Soft refresh failures should not blank an already-rendered list.
         if (!silent || dataRef.current == null) {
           setError(err instanceof ApiError ? err.message : "Something went wrong");
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (generation !== generationRef.current) return;
+        if (cancelled) {
+          inFlightRef.current = false;
+          return;
+        }
+        setLoading(false);
+        if (pendingSoftRef.current) {
+          pendingSoftRef.current = false;
+          silentRef.current = true;
+          inFlightRef.current = true;
+          setTick((t) => t + 1);
+        } else {
+          inFlightRef.current = false;
+        }
       });
     return () => {
       cancelled = true;
@@ -73,12 +97,18 @@ export function useApi<T>(
   }, [run, tick]);
 
   const reload = useCallback(() => {
+    pendingSoftRef.current = false;
     silentRef.current = false;
     setTick((t) => t + 1);
   }, []);
 
   const softReload = useCallback(() => {
+    if (inFlightRef.current) {
+      pendingSoftRef.current = true;
+      return;
+    }
     silentRef.current = true;
+    inFlightRef.current = true;
     setTick((t) => t + 1);
   }, []);
 

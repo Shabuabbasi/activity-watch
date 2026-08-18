@@ -131,16 +131,20 @@ export function useLiveActivityState(initial: ActivityView | null): ActivityView
 
 // Keep admin list pages (Employees / Devices / dashboard presence) fresh without
 // a manual hard refresh. Polling catches "went offline" after the presence
-// window; socket events make "came online" / activity changes feel immediate.
-export function usePresenceLiveReload(softReload: () => void) {
+// window; activity-state pushes make "came online" / idle changes feel immediate.
+// Window-title activity-event is handled by LiveFeed and must not refetch the
+// full dashboard — that abort-storm cancelled in-flight queries before they
+// could finish.
+export function usePresenceLiveReload(softReload: () => void, debounceMs = 2_500) {
   const softReloadRef = useRef(softReload);
   softReloadRef.current = softReload;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wait = Math.max(800, debounceMs);
 
   const schedule = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
     // Burst of heartbeats → one list refetch.
-    timerRef.current = setTimeout(() => softReloadRef.current(), 800);
+    timerRef.current = setTimeout(() => softReloadRef.current(), wait);
   };
 
   useEffect(
@@ -150,6 +154,5 @@ export function usePresenceLiveReload(softReload: () => void) {
     []
   );
 
-  useActivityFeed(schedule);
   useActivityStateFeed(schedule);
 }

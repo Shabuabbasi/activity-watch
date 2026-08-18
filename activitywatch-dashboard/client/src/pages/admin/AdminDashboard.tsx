@@ -44,7 +44,7 @@ function AdminDashboardPeriodSkeleton() {
   );
 }
 
-const PRESENCE_POLL_MS = 15_000;
+const PRESENCE_POLL_MS = 30_000;
 
 export function AdminDashboard() {
   const [period, setPeriod] = useState<Period>("day");
@@ -53,7 +53,7 @@ export function AdminDashboard() {
     [period],
     { refreshIntervalMs: PRESENCE_POLL_MS }
   );
-  usePresenceLiveReload(softReload);
+  usePresenceLiveReload(softReload, 5_000);
 
   return (
     <div>
