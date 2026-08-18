@@ -33,12 +33,12 @@ export function EmployeeDetail() {
   const range = useMemo(() => periodRange(period), [period]);
 
   const detail = useApi<UserDetail>((signal) => api.get<UserDetail>(`/api/admin/users/${id}`, undefined, signal), [id]);
+  // userId already scopes this payload. Do not wait on devices[0].hostname:
+  // that dep aborted the first dashboard request as soon as the user record
+  // loaded, and it hid activity from every machine except the first.
   const dashboard = useApi<EmployeeDashboard>(
-    (signal) => {
-      const hostname = detail.data?.devices?.[0]?.hostname;
-      return api.get<EmployeeDashboard>(`/api/admin/users/${id}/dashboard`, { period, hostname }, signal);
-    },
-    [id, period, detail.data?.devices?.[0]?.hostname]
+    (signal) => api.get<EmployeeDashboard>(`/api/admin/users/${id}/dashboard`, { period }, signal),
+    [id, period]
   );
   const activity = useLiveActivityState(dashboard.data?.activity || null);
 
