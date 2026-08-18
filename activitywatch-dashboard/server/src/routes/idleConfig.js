@@ -21,6 +21,8 @@ const updateSchema = z
     allowUserQuit: z.boolean().optional(),
     passiveWorkMaxSeconds: z.number().int().min(0).max(28800).optional(),
     offlineThresholdSeconds: z.number().int().min(60).max(3600).optional(),
+    idleMaxSeconds: z.number().int().min(60).max(28800).optional(),
+    breakMaxSeconds: z.number().int().min(60).max(28800).optional(),
     meetingApps: matcherList.optional(),
     meetingTitles: matcherList.optional(),
     readingApps: matcherList.optional(),

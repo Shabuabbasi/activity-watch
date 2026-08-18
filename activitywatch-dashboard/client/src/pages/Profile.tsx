@@ -28,6 +28,14 @@ export function Profile() {
             <Detail label="Role" value={user.role} capitalize />
             <Detail label="Status" value={user.status} capitalize />
             <Detail label="Full URL access" value={user.permissions.canViewFullUrls ? "Granted" : "Restricted"} />
+            <Detail
+              label="Work hours"
+              value={
+                user.workStartTime && user.workEndTime
+                  ? `${user.workStartTime}–${user.workEndTime}`
+                  : "Not set (24-hour tracking)"
+              }
+            />
             <Detail label="Last login" value={timeAgo(user.lastLoginAt)} />
           </dl>
         </SectionCard>

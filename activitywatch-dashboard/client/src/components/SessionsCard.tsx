@@ -44,6 +44,9 @@ const END_REASON_LABELS: Record<string, string> = {
   manual: "ended manually",
   offline_gap: "device stopped reporting",
   admin: "ended by an administrator",
+  cap: "reached maximum duration",
+  schedule: "work hours ended",
+  logout: "signed out",
 };
 
 const STATUS_PRESENTATION: Record<SessionStatus, { label: string; tone: BadgeTone; hint: string }> = {

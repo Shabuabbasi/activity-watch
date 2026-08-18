@@ -9,6 +9,8 @@ export interface User {
   permissions: { canViewFullUrls: boolean };
   lastLoginAt?: string;
   createdAt?: string;
+  workStartTime?: string | null;
+  workEndTime?: string | null;
 }
 
 export interface AppUsage {
@@ -70,6 +72,7 @@ export type ActivityState =
   | "meeting"
   | "confirmed_idle"
   | "break"
+  | "left"
   | "offline";
 
 export interface ActivityForeground {
@@ -131,7 +134,7 @@ export interface IdleSession {
   durationSeconds: number;
   status: SessionStatus;
   reason: "no_response" | "popup_disabled" | "manual" | "locked" | "sleep" | "offline_gap";
-  endReason: "input_resumed" | "break_started" | "manual" | "offline_gap" | "admin" | null;
+  endReason: "input_resumed" | "break_started" | "manual" | "offline_gap" | "admin" | "cap" | "schedule" | "logout" | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -146,7 +149,7 @@ export interface BreakSession {
   durationSeconds: number;
   status: SessionStatus;
   reason: "popup_break" | "manual" | "lunch" | "meeting" | "other";
-  endReason: "resumed" | "manual" | "offline_gap" | "admin" | null;
+  endReason: "resumed" | "manual" | "offline_gap" | "admin" | "cap" | "schedule" | "logout" | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -173,6 +176,8 @@ export interface IdleConfig {
   allowUserQuit: boolean;
   passiveWorkMaxSeconds: number;
   offlineThresholdSeconds: number;
+  idleMaxSeconds: number;
+  breakMaxSeconds: number;
   meetingApps: string[];
   meetingTitles: string[];
   readingApps: string[];
@@ -239,6 +244,8 @@ export interface AdminUserRow {
   status: "active" | "disabled";
   permissions: { canViewFullUrls: boolean };
   lastLoginAt?: string;
+  workStartTime?: string | null;
+  workEndTime?: string | null;
   deviceCount: number;
   online: boolean;
   activity: ActivityView | null;

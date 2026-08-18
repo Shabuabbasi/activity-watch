@@ -1,10 +1,13 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { useApi } from "../lib/useApi";
+import { useAuth } from "../lib/auth";
 import { useLiveActivityState } from "../lib/socket";
 import { formatDuration } from "../lib/format";
 import type { EmployeeDashboard } from "../lib/types";
 import type { Period } from "../lib/types";
+import { WorkHoursForm } from "../components/WorkHoursForm";
 import {
   PageHeader,
   SectionCard,
@@ -56,11 +59,13 @@ function DashboardPeriodSkeleton() {
 }
 
 export function Dashboard() {
+  const { user } = useAuth();
   const [period, setPeriod] = useState<Period>("day");
   const { data, loading, error, reload } = useApi<EmployeeDashboard>(
     (signal) => api.get<EmployeeDashboard>("/api/me/dashboard", { period }, signal),
     [period]
   );
+  const hoursSet = Boolean(user?.workStartTime && user?.workEndTime);
 
   const activity = useLiveActivityState(data?.activity || null);
 
@@ -83,6 +88,19 @@ export function Dashboard() {
                 <BreakActions view={activity} onChanged={reload} />
               </ActivityStatus>
             </SectionCard>
+
+            {hoursSet ? (
+              <p className="text-sm text-[var(--color-muted)]">
+                Work hours {user?.workStartTime}–{user?.workEndTime}. Tracking stops at work end.{" "}
+                <Link to="/settings" className="font-medium text-[var(--color-brand)] hover:underline">
+                  Change in Settings
+                </Link>
+              </p>
+            ) : (
+              <SectionCard title="Set your work hours">
+                <WorkHoursForm />
+              </SectionCard>
+            )}
 
             {loading ? (
               <DashboardPeriodSkeleton />

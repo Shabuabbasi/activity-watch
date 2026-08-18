@@ -1,7 +1,9 @@
 import { Device } from "../models/Device.js";
 import { ActivityEvent } from "../models/ActivityEvent.js";
+import { User } from "../models/User.js";
 import { ApiError } from "../middleware/error.js";
 import { presenceFor } from "../utils/presence.js";
+import { scheduleFromUser } from "../utils/workSchedule.js";
 import { transition, COMMANDS, INTENTS } from "./idleStateMachine.js";
 import { isMeeting } from "./meetingDetectionService.js";
 import { isReading } from "./readingDetectionService.js";
@@ -218,6 +220,10 @@ async function recordSessionIds(deviceId, patch) {
 export async function applySignals({ device, userId = null, signals = {}, now = new Date(), source = "api" }) {
   const resolvedUserId = userId || (await resolveUserIdForDevice(device));
   const config = await resolveConfigForUser(resolvedUserId);
+  const user = resolvedUserId
+    ? await User.findById(resolvedUserId).select("workStartTime workEndTime").lean()
+    : null;
+  const schedule = signals.schedule !== undefined ? signals.schedule : scheduleFromUser(user);
   let state = await activityStateRepository.ensureForDevice({
     deviceId: device._id,
     hostname: device.hostname,
@@ -243,6 +249,7 @@ export async function applySignals({ device, userId = null, signals = {}, now = 
       classification: classify(foreground, config),
       intent: signals.intent || null,
       breakReason: signals.breakReason,
+      schedule,
     };
 
     result = transition({ state, signals: machineSignals, config, now });
@@ -379,6 +386,29 @@ export async function startBreak({ device, userId = null, nonce, reason }) {
 
 export async function resumeWork({ device, userId = null }) {
   return applyIntent({ device, userId, intent: INTENTS.RESUME_WORK });
+}
+
+// Sign-out: close idle/break immediately and move to LEFT without waiting for
+// the heartbeat timeout. No-ops when the device has no activity state yet.
+export async function leaveForLogout({ userId, deviceId }) {
+  let device = null;
+  if (deviceId) {
+    device = await Device.findOne({ deviceId }).lean();
+  }
+  if (!device && userId) {
+    try {
+      device = await findPrimaryDeviceForUser(userId);
+    } catch {
+      device = null;
+    }
+  }
+  if (!device) return null;
+  return applySignals({
+    device,
+    userId,
+    source: "api",
+    signals: { intent: INTENTS.LEAVE },
+  });
 }
 
 // Read-only current state. Signals are not applied here so a dashboard poll can never

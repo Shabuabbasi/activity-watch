@@ -10,6 +10,9 @@ export const ACTIVITY_STATES = {
   MEETING: "meeting",
   CONFIRMED_IDLE: "confirmed_idle",
   BREAK: "break",
+  // Signed out, past work hours, or an idle/break cap — the agent may still
+  // heartbeat. Distinct from OFFLINE, which means heartbeats have stopped.
+  LEFT: "left",
   OFFLINE: "offline",
 };
 
@@ -21,9 +24,18 @@ export const BREAK_SESSION_STATUSES = ["active", "ended", "closed_offline"];
 // Why a session was opened. Extensible so future versions can distinguish
 // LOCKED / SLEEP / policy-driven idle without a schema migration.
 export const IDLE_REASONS = ["no_response", "popup_disabled", "manual", "locked", "sleep", "offline_gap"];
-export const IDLE_END_REASONS = ["input_resumed", "break_started", "manual", "offline_gap", "admin"];
+export const IDLE_END_REASONS = [
+  "input_resumed",
+  "break_started",
+  "manual",
+  "offline_gap",
+  "admin",
+  "cap",
+  "schedule",
+  "logout",
+];
 export const BREAK_REASONS = ["popup_break", "manual", "lunch", "meeting", "other"];
-export const BREAK_END_REASONS = ["resumed", "manual", "offline_gap", "admin"];
+export const BREAK_END_REASONS = ["resumed", "manual", "offline_gap", "admin", "cap", "schedule", "logout"];
 
 // Apps whose foreground presence means "in a meeting" — no popup, counts as work.
 // Matched case-insensitively as a substring of the reported application name.
@@ -117,6 +129,10 @@ export const DEFAULT_IDLE_CONFIG = {
   // Aligned with the presence window so a device can never be "idle" and "offline"
   // at the same time.
   offlineThresholdSeconds: ONLINE_WINDOW_MS / 1000,
+  // Confirmed idle sessions close after this long; remaining time is LEFT, not idle.
+  idleMaxSeconds: 1800,
+  // Break sessions close after this long; remaining time is LEFT, not break.
+  breakMaxSeconds: 3600,
   meetingApps: DEFAULT_MEETING_APPS,
   meetingTitles: DEFAULT_MEETING_TITLES,
   readingApps: DEFAULT_READING_APPS,

@@ -240,7 +240,7 @@ test("input during a break does not end the break", () => {
   assert.deepEqual(result.commands, []);
 });
 
-test("a long break never turns into idle", () => {
+test("a long break never turns into idle; past the cap it becomes left", () => {
   const result = run({
     state: {
       state: ACTIVITY_STATES.BREAK,
@@ -250,8 +250,14 @@ test("a long break never turns into idle", () => {
     signals: { lastInputAt: agoSeconds(5400) },
   });
 
-  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
-  assert.deepEqual(result.commands, []);
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.notEqual(result.state.state, ACTIVITY_STATES.OFFLINE);
+  assert.deepEqual(typesOf(result), [COMMANDS.CLOSE_BREAK_SESSION]);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).endReason, "cap");
+  assert.equal(
+    commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).at.getTime(),
+    agoSeconds(5400).getTime() + CONFIG.breakMaxSeconds * 1000
+  );
 });
 
 test("Resume Work ends the break and returns to working", () => {
@@ -433,4 +439,238 @@ test("stateSince only moves when the state actually changes", () => {
 
   assert.equal(result.changed, false);
   assert.equal(result.state.stateSince.getTime(), stateSince.getTime());
+});
+
+const WORKDAY = {
+  workStartTime: "09:00",
+  workEndTime: "18:00",
+  timeZone: "UTC",
+};
+
+test("confirmed idle starts at lastInput plus idleTimeoutSeconds", () => {
+  const lastInputAt = agoSeconds(400);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.POSSIBLE_IDLE,
+      popupNonce: "nonce-1",
+      popupShownAt: agoSeconds(60),
+      popupExpiresAt: agoSeconds(40),
+    },
+    signals: { lastInputAt },
+  });
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.equal(
+    commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(),
+    lastInputAt.getTime() + CONFIG.idleTimeoutSeconds * 1000
+  );
+});
+
+test("idle cap closes the session at exactly lastInput + idleTimeout + idleMax and goes LEFT", () => {
+  const lastInputAt = agoSeconds(CONFIG.idleTimeoutSeconds + CONFIG.idleMaxSeconds + 30);
+  const expectedCap = new Date(lastInputAt.getTime() + (CONFIG.idleTimeoutSeconds + CONFIG.idleMaxSeconds) * 1000);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(CONFIG.idleMaxSeconds + 20),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.notEqual(result.state.state, ACTIVITY_STATES.OFFLINE);
+  const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
+  assert.equal(closed.endReason, "cap");
+  assert.equal(closed.at.getTime(), expectedCap.getTime());
+});
+
+test("a heartbeat after LEFT does not resume working", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.LEFT,
+      stateSince: agoSeconds(120),
+      lastInputAt: agoSeconds(600),
+    },
+    signals: { lastInputAt: agoSeconds(600) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.deepEqual(result.commands, []);
+});
+
+test("fresh input after LEFT inside work hours resumes working", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.LEFT,
+      stateSince: agoSeconds(120),
+    },
+    signals: { lastInputAt: agoSeconds(2), schedule: WORKDAY },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.WORKING);
+});
+
+test("fresh input after LEFT outside work hours stays LEFT", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.LEFT,
+      stateSince: agoSeconds(120),
+    },
+    signals: {
+      lastInputAt: agoSeconds(1),
+      schedule: { workStartTime: "09:00", workEndTime: "09:30", timeZone: "UTC" },
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+});
+
+test("before work start the employee is LEFT and no idle session opens", () => {
+  const result = run({
+    signals: {
+      lastInputAt: agoSeconds(10),
+      schedule: { workStartTime: "11:00", workEndTime: "18:00", timeZone: "UTC" },
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.ok(!typesOf(result).includes(COMMANDS.OPEN_IDLE_SESSION));
+});
+
+test("workday end closes idle at the work-end instant and goes LEFT not OFFLINE", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(120),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: {
+      lastInputAt: agoSeconds(900),
+      schedule: { workStartTime: "08:00", workEndTime: "09:30", timeZone: "UTC" },
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.notEqual(result.state.state, ACTIVITY_STATES.OFFLINE);
+  const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
+  assert.equal(closed.endReason, "schedule");
+  assert.equal(closed.at.toISOString(), "2026-03-02T09:30:00.000Z");
+});
+
+test("workday end closes an active break", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: agoSeconds(600),
+      activeBreakSessionId: "break-1",
+    },
+    signals: {
+      schedule: { workStartTime: "08:00", workEndTime: "09:30", timeZone: "UTC" },
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).endReason, "schedule");
+});
+
+test("workday end stops working without opening idle or break", () => {
+  const result = run({
+    state: { state: ACTIVITY_STATES.WORKING, stateSince: agoSeconds(3600) },
+    signals: {
+      lastInputAt: agoSeconds(5),
+      schedule: { workStartTime: "08:00", workEndTime: "09:30", timeZone: "UTC" },
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.deepEqual(result.commands, []);
+});
+
+test("sign-out closes idle immediately as LEFT", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(60),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: agoSeconds(400), intent: INTENTS.LEAVE },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_IDLE_SESSION).endReason, "logout");
+  assert.equal(commandOf(result, COMMANDS.CLOSE_IDLE_SESSION).at.getTime(), NOW.getTime());
+});
+
+test("sign-out closes break immediately as LEFT", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: agoSeconds(60),
+      activeBreakSessionId: "break-1",
+    },
+    signals: { intent: INTENTS.LEAVE },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).endReason, "logout");
+});
+
+test("break continues while heartbeats keep arriving (screen lock / display off)", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: agoSeconds(1800),
+      activeBreakSessionId: "break-1",
+    },
+    signals: { lastInputAt: agoSeconds(1800) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
+  assert.deepEqual(result.commands, []);
+});
+
+test("true offline during break still closes the break as offline", () => {
+  const lastSeenAt = agoSeconds(400);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: agoSeconds(900),
+      activeBreakSessionId: "break-1",
+    },
+    signals: { presence: PRESENCE.OFFLINE, lastSeenAt },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.OFFLINE);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).status, "closed_offline");
+});
+
+test("waking after work hours becomes LEFT not WORKING", () => {
+  const result = run({
+    state: { state: ACTIVITY_STATES.OFFLINE, stateSince: agoSeconds(7200) },
+    signals: {
+      lastInputAt: agoSeconds(7300),
+      schedule: { workStartTime: "08:00", workEndTime: "09:30", timeZone: "UTC" },
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.notEqual(result.state.lastInputAt?.getTime?.() || 0, NOW.getTime());
+});
+
+test("break cap closes exactly at stateSince + breakMaxSeconds", () => {
+  const started = agoSeconds(CONFIG.breakMaxSeconds + 15);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: started,
+      activeBreakSessionId: "break-1",
+    },
+    signals: { lastInputAt: started },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.equal(
+    commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).at.getTime(),
+    started.getTime() + CONFIG.breakMaxSeconds * 1000
+  );
 });

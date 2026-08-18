@@ -28,13 +28,32 @@ const userSchema = new mongoose.Schema(
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", default: null },
 
     lastLoginAt: { type: Date },
+
+    // Wall-clock work hours in the company report timezone (HH:mm). Both null
+    // means no schedule: attendance tracks 24 hours, matching legacy behaviour.
+    workStartTime: { type: String, default: null },
+    workEndTime: { type: String, default: null },
   },
   { timestamps: true }
 );
 
 // Never leak the password hash to API responses.
 userSchema.methods.toSafeJSON = function toSafeJSON() {
-  const { _id, email, name, role, status, permissions, departmentId, teamId, organizationId, lastLoginAt, createdAt } = this;
+  const {
+    _id,
+    email,
+    name,
+    role,
+    status,
+    permissions,
+    departmentId,
+    teamId,
+    organizationId,
+    lastLoginAt,
+    createdAt,
+    workStartTime,
+    workEndTime,
+  } = this;
   return {
     id: _id,
     email,
@@ -47,6 +66,8 @@ userSchema.methods.toSafeJSON = function toSafeJSON() {
     organizationId,
     lastLoginAt,
     createdAt,
+    workStartTime: workStartTime || null,
+    workEndTime: workEndTime || null,
   };
 };
 

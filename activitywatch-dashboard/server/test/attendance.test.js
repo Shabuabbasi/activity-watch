@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeAttendance, sumAttendance } from "../src/services/attendanceService.js";
+import { computeAttendance, sumAttendance, clipCreditToWindows } from "../src/services/attendanceService.js";
 import { creditWork } from "../src/services/workTimeService.js";
+import * as intervals from "../src/utils/intervals.js";
 
 const GRACE_SECONDS = 300;
 const READING_CAP_SECONDS = 1800;
@@ -208,4 +209,37 @@ test("inactivity adjacent to input is recognised across the watcher's millisecon
   });
 
   assert.equal(parts.passive.length, 1);
+});
+
+test("raw AFK seconds are never counted as confirmed idle", () => {
+  const totals = attendance({
+    active: [span("09:00", "10:00")],
+    afk: [span("10:00", "11:00")],
+  });
+
+  assert.equal(totals.confirmedIdleSeconds, 0);
+  assert.ok(totals.afkSeconds > 0);
+});
+
+test("schedule windows clip work after hours out of attendance", () => {
+  const windows = [{ start: at("09:00"), end: at("18:00") }];
+  const creditAllDay = credit({ active: [span("08:00", "20:00")] });
+  const clipped = clipCreditToWindows(creditAllDay, windows);
+  const totals = computeAttendance({ credit: clipped, from: at("08:00"), to: at("20:00") });
+
+  assert.equal(totals.netWorkingSeconds, minutes(9 * 60));
+});
+
+test("schedule windows clip idle and break the same way", () => {
+  const windows = [{ start: at("09:00"), end: at("18:00") }];
+  const idle = intervals.intersect([span("17:50", "18:40")], windows);
+  const breaks = intervals.intersect([span("12:00", "13:30")], windows);
+  const totals = computeAttendance({
+    credit: credit({ active: [span("09:00", "18:00")] }),
+    idle,
+    breaks,
+  });
+
+  assert.equal(totals.confirmedIdleSeconds, minutes(10));
+  assert.equal(totals.breakSeconds, minutes(90));
 });

@@ -24,6 +24,7 @@ import { requireAuth } from "../middleware/auth.js";
 import { authLimiter } from "../middleware/rateLimit.js";
 import { ApiError } from "../middleware/error.js";
 import { resolveConfig } from "../services/configService.js";
+import { leaveForLogout } from "../services/idleService.js";
 
 function auditLoginDenied({ userId, action, req, deviceId, hostname, error }) {
   if (!(error instanceof ApiError) || error.status !== 409) return;
@@ -287,6 +288,7 @@ agentAuthRouter.post("/refresh", authLimiter, validate(refreshSchema), async (re
 // Clears the agent session/token only. Device records are not deleted or reassigned.
 agentAuthRouter.post("/logout", requireAuth, async (req, res, next) => {
   try {
+    await leaveForLogout({ userId: req.auth.id, deviceId: req.auth.deviceId });
     await Session.deleteOne({ _id: req.auth.sessionId });
     if (req.auth.sessionId) {
       await Device.updateMany(

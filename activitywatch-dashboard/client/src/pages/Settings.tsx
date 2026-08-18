@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { WorkHoursForm } from "../components/WorkHoursForm";
 import { PageHeader, SectionCard, ErrorBanner, SuccessBanner } from "../components/ui";
 
 export function Settings() {
@@ -61,6 +62,10 @@ export function Settings() {
               {saving ? "Saving..." : "Update password"}
             </button>
           </form>
+        </SectionCard>
+
+        <SectionCard title="Work hours">
+          <WorkHoursForm />
         </SectionCard>
 
         <SectionCard title="Preferences">

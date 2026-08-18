@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ACTIVITY_STATES } from "../utils/idleDefaults.js";
 import { PRESENCE } from "../utils/presence.js";
+import { isWithinWorkHours, scheduleLeaveAt } from "../utils/workSchedule.js";
 
 // Pure activity state machine.
 //
@@ -25,12 +26,23 @@ export const INTENTS = {
   START_BREAK: "start_break",
   RESUME_WORK: "resume_work",
   CONFIRM_IDLE: "confirm_idle",
+  LEAVE: "leave",
 };
 
 const NO_POPUP = { popupNonce: null, popupShownAt: null, popupExpiresAt: null };
 
 function ms(value) {
   return value ? new Date(value).getTime() : 0;
+}
+
+function idleMaxSeconds(config) {
+  const value = Number(config?.idleMaxSeconds);
+  return Number.isFinite(value) && value > 0 ? value : 1800;
+}
+
+function breakMaxSeconds(config) {
+  const value = Number(config?.breakMaxSeconds);
+  return Number.isFinite(value) && value > 0 ? value : 3600;
 }
 
 // Confirmed idle starts where the grace period ends, not where input stopped: the
@@ -49,6 +61,7 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   const hasIdleSession = Boolean(state.activeIdleSessionId);
   const hasBreakSession = Boolean(state.activeBreakSessionId);
   const popupPending = Boolean(state.popupExpiresAt);
+  const withinHours = isWithinWorkHours(now, signals.schedule);
 
   const next = {
     state: currentState,
@@ -70,6 +83,44 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
     }
     return { state: next, commands, changed };
   };
+
+  const leave = ({ at, idleEndReason, breakEndReason, popupResolution }) => {
+    if (hasIdleSession) {
+      commands.push({
+        type: COMMANDS.CLOSE_IDLE_SESSION,
+        at,
+        endReason: idleEndReason,
+        status: "ended",
+      });
+    }
+    if (hasBreakSession) {
+      commands.push({
+        type: COMMANDS.CLOSE_BREAK_SESSION,
+        at,
+        endReason: breakEndReason,
+        status: "ended",
+      });
+    }
+    if (popupPending) {
+      commands.push({
+        type: COMMANDS.DISMISS_POPUP,
+        nonce: state.popupNonce,
+        resolution: popupResolution,
+      });
+    }
+    Object.assign(next, NO_POPUP);
+    return finish(ACTIVITY_STATES.LEFT);
+  };
+
+  // Sign-out is attendance-ending even while heartbeats could still arrive.
+  if (signals.intent === INTENTS.LEAVE) {
+    return leave({
+      at: now,
+      idleEndReason: "logout",
+      breakEndReason: "logout",
+      popupResolution: "logout",
+    });
+  }
 
   // --- Offline: halt the machine -------------------------------------------------
   // No heartbeats means sleep / lid close / network loss / agent killed. That gap is
@@ -103,7 +154,7 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   // --- Wake: heartbeats resumed --------------------------------------------------
   // The machine restarts from WORKING and the input baseline is reset, because how
   // long the machine slept says nothing about when the employee last touched it.
-  // No popup is shown on the wake tick.
+  // No popup is shown on the wake tick. Outside scheduled hours, wake is LEFT.
   let suppressPopup = false;
   let effectiveState = currentState;
   if (currentState === ACTIVITY_STATES.OFFLINE) {
@@ -111,9 +162,23 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
       commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "wake" });
     }
     Object.assign(next, NO_POPUP);
+    if (!withinHours) {
+      return finish(ACTIVITY_STATES.LEFT);
+    }
     next.lastInputAt = now;
     effectiveState = ACTIVITY_STATES.WORKING;
     suppressPopup = true;
+  }
+
+  // Scheduled hours: before start or at/after end, attendance is LEFT / untracked.
+  // Close times use the work-end instant so a late reaper tick still bills exactly.
+  if (!withinHours) {
+    return leave({
+      at: scheduleLeaveAt(now, signals.schedule),
+      idleEndReason: "schedule",
+      breakEndReason: "schedule",
+      popupResolution: "schedule",
+    });
   }
 
   const lastInputMs = ms(next.lastInputAt) || nowMs;
@@ -192,9 +257,33 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
       break;
   }
 
-  // --- Break persists until "Resume Work" ----------------------------------------
+  // LEFT: heartbeats do not resume tracking. Fresh input inside work hours does.
+  if (effectiveState === ACTIVITY_STATES.LEFT) {
+    if (lastInputMs > ms(state.stateSince)) {
+      effectiveState = ACTIVITY_STATES.WORKING;
+    } else {
+      if (popupPending) {
+        commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "left" });
+      }
+      Object.assign(next, NO_POPUP);
+      return finish(ACTIVITY_STATES.LEFT);
+    }
+  }
+
+  // --- Break persists until Resume, cap, sign-out, or true offline ---------------
   // Input during a break must not end it; the employee decides when they are back.
+  // Screen lock / display off is not a signal — heartbeats keep the break open.
   if (effectiveState === ACTIVITY_STATES.BREAK) {
+    const breakStartedMs = ms(state.stateSince) || nowMs;
+    const capAt = breakStartedMs + breakMaxSeconds(config) * 1000;
+    if (nowMs >= capAt) {
+      return leave({
+        at: new Date(capAt),
+        idleEndReason: "cap",
+        breakEndReason: "cap",
+        popupResolution: "cap",
+      });
+    }
     if (!hasBreakSession) {
       commands.push({ type: COMMANDS.OPEN_BREAK_SESSION, at: next.stateSince || now, reason: "manual" });
     }
@@ -205,7 +294,7 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
 
   // --- Automatic return from confirmed idle ---------------------------------------
   // Any input ends the idle session immediately, with no second popup and no
-  // interaction required.
+  // interaction required. The session itself is capped at idleMaxSeconds.
   if (effectiveState === ACTIVITY_STATES.CONFIRMED_IDLE) {
     if (lastInputMs > ms(state.stateSince)) {
       if (hasIdleSession) {
@@ -219,10 +308,20 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
       Object.assign(next, NO_POPUP);
       return finish(ACTIVITY_STATES.WORKING);
     }
+    const idleStarted = idleStartFrom(lastInputMs, config, nowMs);
+    const capAt = idleStarted.getTime() + idleMaxSeconds(config) * 1000;
+    if (nowMs >= capAt) {
+      return leave({
+        at: new Date(Math.min(capAt, nowMs)),
+        idleEndReason: "cap",
+        breakEndReason: "cap",
+        popupResolution: "cap",
+      });
+    }
     if (!hasIdleSession) {
       commands.push({
         type: COMMANDS.OPEN_IDLE_SESSION,
-        at: idleStartFrom(lastInputMs, config, nowMs),
+        at: idleStarted,
         reason: "no_response",
       });
     }
