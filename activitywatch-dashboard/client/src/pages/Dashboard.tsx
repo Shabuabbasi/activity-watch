@@ -5,6 +5,7 @@ import { useApi } from "../lib/useApi";
 import { useAuth } from "../lib/auth";
 import { useLiveActivityState } from "../lib/socket";
 import { formatDuration } from "../lib/format";
+import { periodRange } from "../lib/range";
 import type { EmployeeDashboard } from "../lib/types";
 import type { Period } from "../lib/types";
 import { WorkHoursForm } from "../components/WorkHoursForm";
@@ -66,6 +67,7 @@ export function Dashboard() {
     [period]
   );
   const hoursSet = Boolean(user?.workStartTime && user?.workEndTime);
+  const range = periodRange(period);
 
   const activity = useLiveActivityState(data?.activity || null);
 
@@ -146,7 +148,7 @@ export function Dashboard() {
               </div>
             )}
 
-            <LiveFeed loadPath="/api/me/activity" />
+            <LiveFeed loadPath="/api/me/activity" from={range.from} to={range.to} />
           </div>
         )
       )}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useActivityFeed } from "../lib/socket";
 import { useClientPagination } from "../lib/useClientPagination";
@@ -14,8 +14,10 @@ type LiveFeedProps = {
   initial?: ActivityEvent[];
   showHost?: boolean;
   title?: string;
-  // Named this way (and read as props.filterUserId) so the production minifier
-  // cannot drop a `userId` destructure binding and leave a bare global `userId`.
+  from?: string;
+  to?: string;
+  // Read from props.filterUserId (not a destructured `userId`) so production
+  // minify cannot drop the binding and leave a bare global `userId`.
   filterUserId?: string;
 };
 
@@ -27,39 +29,63 @@ function eventLabel(event: ActivityEvent): string {
 }
 
 export function LiveFeed(props: LiveFeedProps) {
-  const { loadPath, initial, showHost = false, title = "Live activity" } = props;
+  const { loadPath, initial, showHost = false, title = "Live activity", from, to } = props;
   const filterUserId = props.filterUserId;
-  const initialEvents = useMemo(() => initial ?? [], [initial]);
-  const [events, setEvents] = useState<ActivityEvent[]>(initialEvents);
-  const [loading, setLoading] = useState(false);
+  const [events, setEvents] = useState<ActivityEvent[]>(initial ?? []);
+  const [loading, setLoading] = useState(Boolean(loadPath));
   const filterUserIdRef = useRef(filterUserId);
   filterUserIdRef.current = filterUserId;
 
   useEffect(() => {
-    if (!loadPath) return;
+    if (!loadPath) {
+      setLoading(false);
+      return undefined;
+    }
+    const path = loadPath;
     let cancelled = false;
-    setLoading(true);
-    setEvents(initialEvents);
-    api
-      .get<ActivityEvent[]>(loadPath)
-      .then((data) => !cancelled && setEvents(data))
-      .catch(() => {});
+
+    async function loadHistory() {
+      setLoading(true);
+      try {
+        const data = await api.get<ActivityEvent[]>(path, { from, to });
+        if (!cancelled && Array.isArray(data)) {
+          setEvents((live) => {
+            const byId = new Map(data.map((event) => [event._id, event]));
+            for (const event of live) {
+              if (!byId.has(event._id)) byId.set(event._id, event);
+            }
+            return Array.from(byId.values())
+              .sort((a, b) => Date.parse(b.eventTimestamp) - Date.parse(a.eventTimestamp))
+              .slice(0, 100);
+          });
+        }
+      } catch {
+        // Keep any rows already received over the socket.
+      }
+      if (!cancelled) setLoading(false);
+    }
+
+    void loadHistory();
     return () => {
       cancelled = true;
     };
-  }, [loadPath, initialEvents]);
+  }, [loadPath, from, to]);
 
   useActivityFeed((event) => {
     const onlyFor = filterUserIdRef.current;
-    if (onlyFor && String(event.userId ?? "") !== onlyFor) return;
-    setEvents((current) => [event, ...current.filter((e) => e._id !== event._id)].slice(0, 100));
+    if (onlyFor && event.userId && String(event.userId) !== onlyFor) return;
+    setEvents((current) => [event, ...current.filter((row) => row._id !== event._id)].slice(0, 100));
   });
 
-  const { page, setPage, pagedItems, total, pageSize } = useClientPagination(events, DEFAULT_PAGE_SIZE, loadPath);
+  const { page, setPage, pagedItems, total, pageSize } = useClientPagination(
+    events,
+    DEFAULT_PAGE_SIZE,
+    loadPath
+  );
 
   return (
     <SectionCard title={title} action={<Badge tone="online">live</Badge>}>
-      {loading ? (
+      {events.length === 0 && loading ? (
         <TableSkeleton rows={5} cols={2} />
       ) : events.length === 0 ? (
         <EmptyState>No activity yet.</EmptyState>

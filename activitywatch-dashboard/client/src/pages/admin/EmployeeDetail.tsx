@@ -319,7 +319,14 @@ export function EmployeeDetail() {
         )
       )}
 
-      <LiveFeed filterUserId={id} loadPath={`/api/admin/users/${id}/activity`} showHost title="Recent activity" />
+      <LiveFeed
+        filterUserId={id}
+        loadPath={`/api/admin/users/${id}/activity`}
+        from={range.from}
+        to={range.to}
+        showHost
+        title="Recent activity"
+      />
     </div>
   );
 }
