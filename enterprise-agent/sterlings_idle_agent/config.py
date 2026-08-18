@@ -15,6 +15,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,8 @@ STATE_FILE_NAME = "agent-state.json"
 
 DEFAULT_API_URL = "http://localhost:4000"
 DEFAULT_AW_URL = "http://localhost:5600"
+DEFAULT_DASHBOARD_URL = "https://activity.sterlingstech.com"
+LOCAL_DASHBOARD_URL = "http://localhost:5173"
 DEFAULT_LOG_LEVEL = "INFO"
 
 # Used until the API reports its own policy.heartbeatSeconds.
@@ -77,9 +80,65 @@ def normalize_url(value: str, *, default: str) -> str:
     candidate = (value or "").strip().rstrip("/")
     if not candidate:
         return default
+    # Collapse accidental double schemes from a pasted URL
+    # (e.g. https://https://api.example.com).
+    changed = True
+    while changed:
+        changed = False
+        lowered = candidate.lower()
+        for prefix, replacement in (
+            ("https://https://", "https://"),
+            ("http://http://", "http://"),
+            ("https://http://", "http://"),
+            ("http://https://", "https://"),
+        ):
+            if lowered.startswith(prefix):
+                candidate = replacement + candidate[len(prefix) :]
+                changed = True
+                break
     if "://" not in candidate:
         candidate = "http://" + candidate
     return candidate
+
+
+def _is_local_api_url(url: str) -> bool:
+    lowered = (url or "").lower()
+    return "localhost:4000" in lowered or "127.0.0.1:4000" in lowered
+
+
+def _is_loopback_url(url: str) -> bool:
+    candidate = (url or "").strip()
+    if not candidate:
+        return False
+    parsed = urlparse(candidate if "://" in candidate else "http://" + candidate)
+    host = (parsed.hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".localhost")
+
+
+def derive_dashboard_url(api_url: str, explicit: Optional[str] = None) -> str:
+    """Choose the employee dashboard URL for Open Dashboard.
+
+    A leftover localhost dashboard from a previous local install must not
+    survive once apiUrl points at the live API.
+    """
+    api = (api_url or "").strip().rstrip("/")
+    explicit_clean = (explicit or "").strip().rstrip("/")
+    local_api = _is_local_api_url(api)
+
+    if explicit_clean and not (_is_loopback_url(explicit_clean) and not local_api):
+        return explicit_clean
+
+    if local_api:
+        return LOCAL_DASHBOARD_URL
+
+    parsed = urlparse(api if "://" in api else "https://" + api)
+    host = parsed.hostname or ""
+    scheme = parsed.scheme or "https"
+    if host.startswith("api-"):
+        return "{}://{}".format(scheme, host[len("api-") :])
+    if host.startswith("api."):
+        return "{}://{}".format(scheme, host[len("api.") :])
+    return DEFAULT_DASHBOARD_URL
 
 
 def normalize_log_level(value: Optional[str], *, default: str = DEFAULT_LOG_LEVEL) -> str:
@@ -95,6 +154,7 @@ def normalize_log_level(value: Optional[str], *, default: str = DEFAULT_LOG_LEVE
 class AgentConfig:
     api_url: str = DEFAULT_API_URL
     aw_url: str = DEFAULT_AW_URL
+    dashboard_url: str = ""
     agent_token: Optional[str] = None
     # None means "use the hostname ActivityWatch reports".
     hostname: Optional[str] = None
@@ -129,6 +189,7 @@ class AgentConfig:
         return {
             "apiUrl": self.api_url,
             "awUrl": self.aw_url,
+            "dashboardUrl": self.dashboard_url,
             "agentToken": "set" if self.agent_token else "unset",
             "hostname": self.hostname or "auto",
             "interval": self.interval if self.interval else "server",
@@ -206,6 +267,10 @@ def _apply_file(config: AgentConfig, data: Mapping[str, Any]) -> AgentConfig:
         updates["api_url"] = normalize_url(str(data["apiUrl"]), default=config.api_url)
     if "awUrl" in data:
         updates["aw_url"] = normalize_url(str(data["awUrl"]), default=config.aw_url)
+    if "dashboardUrl" in data:
+        updates["dashboard_url"] = normalize_url(
+            str(data["dashboardUrl"]), default=config.dashboard_url
+        )
     if "agentToken" in data:
         updates["agent_token"] = _coerce_str(data["agentToken"], name="agentToken")
     if "hostname" in data:
@@ -323,6 +388,10 @@ def load_config(
     config = _apply_file(config, _read_config_file(path))
     config = _apply_env(config, os.environ if env is None else env)
     config = _apply_overrides(config, overrides or {})
+    config = replace(
+        config,
+        dashboard_url=derive_dashboard_url(config.api_url, config.dashboard_url),
+    )
 
     try:
         config.data_dir.mkdir(parents=True, exist_ok=True)

@@ -23,7 +23,13 @@ function acquireSocket(): Socket | null {
   const token = getToken();
   if (!token) return null;
 
-  const socket = io(api.apiUrl, { auth: { token } });
+  const socket = io(api.apiUrl, {
+    auth: { token },
+    // Cloudflare HTTP/3 (QUIC) often fails the websocket upgrade with
+    // net::ERR_QUIC_PROTOCOL_ERROR. Polling first stays on HTTP/1.1 or HTTP/2.
+    transports: ["polling", "websocket"],
+    rememberUpgrade: false,
+  });
   // Mirrors the 401 handling in request()/download(): a rejected/expired
   // handshake or a server-initiated revocation mid-session (role/status
   // changed, session logged out elsewhere) should log the user out the same
@@ -63,7 +69,13 @@ function useSocketEvent<T>(event: "activity-event" | "activity-state", onEvent: 
     if (!socket) return;
     subscriberCount += 1;
 
-    const handler = (payload: T) => handlerRef.current(payload);
+    const handler = (payload: T) => {
+      try {
+        handlerRef.current(payload);
+      } catch (err) {
+        console.error(`socket "${event}" handler failed`, err);
+      }
+    };
     socket.on(event, handler);
 
     return () => {

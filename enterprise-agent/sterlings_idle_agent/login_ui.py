@@ -39,6 +39,18 @@ _LOGO_PATH = _AGENT_ROOT / "assets" / "sterlings-logo.png"
 _DIALOG_TIMEOUT_SECONDS = 900
 
 
+def _helper_env() -> Dict[str, str]:
+    """Environment for GUI helpers spawned by the LaunchAgent.
+
+    launchd sets XPC_SERVICE_NAME on the agent. Child AppKit processes inherit
+    it, and URLSession then fails with NSURLErrorCannotFindHost (-1003):
+    "A server with the specified hostname could not be found."
+    """
+    env = os.environ.copy()
+    env.pop("XPC_SERVICE_NAME", None)
+    return env
+
+
 @dataclass
 class LoginRequest:
     """What the employee asked for.
@@ -373,9 +385,11 @@ def _run_macos_window(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         completed = subprocess.run(
             argv,
             check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=None,
             text=True,
             timeout=_DIALOG_TIMEOUT_SECONDS,
+            env=_helper_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("Native login window failed: %s", exc)

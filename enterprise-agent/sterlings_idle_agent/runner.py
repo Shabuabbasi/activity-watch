@@ -326,17 +326,7 @@ class AgentRunner:
         self._shutdown.set()
 
     def _dashboard_url(self) -> str:
-        try:
-            raw = json.loads(self._config.config_path.read_text(encoding="utf-8"))
-            value = raw.get("dashboardUrl") if isinstance(raw, dict) else None
-            if isinstance(value, str) and value.strip():
-                return value.strip().rstrip("/")
-        except (OSError, ValueError):
-            pass
-        api = self._config.api_url.rstrip("/")
-        if "localhost:4000" in api or "127.0.0.1:4000" in api:
-            return "http://localhost:5173"
-        return ""
+        return self._config.dashboard_url
 
     def _apply_session(self, session: Any) -> None:
         self._api.set_bearer_token(session.access_token)
