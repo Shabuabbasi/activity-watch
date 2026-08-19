@@ -61,3 +61,20 @@ test("a reaper timestamp does not keep a dead device idle", () => {
   assert.equal(view.presence, "offline");
   assert.equal(view.activityState, "offline");
 });
+
+test("a recent agent heartbeat stays online even if lastSeen was rewound by a stale ingest event", () => {
+  const now = new Date("2026-08-19T10:00:00.000Z");
+  const view = buildActivityView({
+    config: DEFAULT_IDLE_CONFIG,
+    now,
+    state: {
+      state: "working",
+      lastSignalAt: new Date("2026-08-19T09:59:50.000Z"),
+      lastSignalSource: "agent",
+    },
+    device: { lastSeen: new Date("2026-08-19T09:00:00.000Z") },
+  });
+  assert.equal(view.presence, "online");
+  assert.equal(view.online, true);
+  assert.equal(view.activityState, "working");
+});

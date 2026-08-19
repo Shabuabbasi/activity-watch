@@ -75,13 +75,17 @@ ingestRouter.post(
       const stored = result.value;
       const isNewEvent = !result.lastErrorObject?.updatedExisting;
 
+      // Presence is "the machine contacted us now", not the event's historical
+      // timestamp. Flushing a queued hour-old window event with $set lastSeen=start
+      // rewinds lastSeen and flaps the device offline on every 15s Devices poll.
+      const seenAt = new Date();
       const deviceUpdate = {
-        $set: { lastSeen: start },
+        $max: { lastSeen: seenAt },
         $min: { firstSeen: start },
         $addToSet: { clients: client },
         ...(isNewEvent ? { $inc: { eventCount: 1, totalDuration: duration } } : {}),
       };
-      if (deviceId) deviceUpdate.$set.deviceId = deviceId;
+      if (deviceId) deviceUpdate.$set = { deviceId };
 
       await Device.updateOne({ hostname }, deviceUpdate, { upsert: true });
 

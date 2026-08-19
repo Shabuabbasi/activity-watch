@@ -153,30 +153,40 @@ export async function buildAdminDashboard({ from, to }) {
   });
   const attendance = sumAttendance([...attendanceByUser.values()]);
 
-  // A user is "online" if they have an active agent session on a recently seen device.
+  const states = await activityStateRepository.findByUserIds(employees.map((e) => e._id));
+  const devicesById = new Map(devices.map((device) => [String(device._id), device]));
+  const activityViews = states.map((state) =>
+    buildActivityView({ state, device: devicesById.get(String(state.deviceId)) || null, config })
+  );
+  const viewsByUserId = new Map();
+  for (const view of activityViews) {
+    if (!view.userId) continue;
+    const key = String(view.userId);
+    const existing = viewsByUserId.get(key);
+    if (!existing || new Date(view.lastSignalAt || 0) > new Date(existing.lastSignalAt || 0)) {
+      viewsByUserId.set(key, view);
+    }
+  }
+
+  // Online = signed-in agent session AND a fresh heartbeat (device lastSeen *or*
+  // idle-agent lastSignalAt). lastSeen alone flaps when ingest replays old events.
   const activeSessions = await findActiveAgentSessions();
   const devicesByDeviceId = new Map(
     devices.filter((d) => d.deviceId).map((d) => [String(d.deviceId), d])
   );
   const onlineUserIds = new Set();
   for (const session of activeSessions) {
+    const userId = String(session.userId);
     const device = session.deviceId ? devicesByDeviceId.get(String(session.deviceId)) : null;
-    if (device && isOnline(device.lastSeen)) {
-      onlineUserIds.add(String(session.userId));
+    const view = viewsByUserId.get(userId);
+    if (view?.online || (device && isOnline(device.lastSeen))) {
+      onlineUserIds.add(userId);
     }
   }
   const online = employees.filter((e) => onlineUserIds.has(String(e._id))).length;
 
   // Employees with any activity in range are "active users".
   const activeUserIds = new Set(liveEvents.map((e) => String(e.userId)).filter(Boolean));
-
-  // Activity is the second axis: an online employee can legitimately be idle, and an
-  // offline one is neither working nor idle.
-  const states = await activityStateRepository.findByUserIds(employees.map((e) => e._id));
-  const devicesById = new Map(devices.map((device) => [String(device._id), device]));
-  const activityViews = states.map((state) =>
-    buildActivityView({ state, device: devicesById.get(String(state.deviceId)) || null, config })
-  );
 
   const liveEventsWithNames = await attachUserNamesToEvents(liveEvents);
 
@@ -259,7 +269,7 @@ export async function buildEmployeeRoster() {
       permissions: user.permissions,
       lastLoginAt: user.lastLoginAt,
       deviceCount: owned.length,
-      online: owned.some((d) => isOnline(d.lastSeen)),
+      online: Boolean(statesByUser.get(key)?.online) || owned.some((d) => isOnline(d.lastSeen)),
       activity: statesByUser.get(key) || null,
     };
   });

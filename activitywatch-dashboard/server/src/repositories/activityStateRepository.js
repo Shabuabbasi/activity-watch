@@ -28,6 +28,10 @@ export async function findByUserIds(userIds) {
   return ActivityState.find({ userId: { $in: userIds } }).lean();
 }
 
+export async function findByDeviceObjectIds(deviceObjectIds) {
+  return ActivityState.find({ deviceId: { $in: deviceObjectIds } }).lean();
+}
+
 export async function findByUserId(userId) {
   return ActivityState.find({ userId }).sort({ lastSignalAt: -1 }).lean();
 }

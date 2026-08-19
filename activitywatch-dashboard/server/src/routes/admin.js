@@ -18,11 +18,13 @@ import {
   buildAdminDashboard,
   buildEmployeeDashboard,
   buildEmployeeRoster,
-  isOnline,
   sanitizeEvents,
   attachUserNamesToEvents,
 } from "../services/summaryService.js";
 import { findActiveSessionsByDeviceIds, findActiveAgentSession } from "../services/agentSessionService.js";
+import { buildActivityView } from "../services/activityViewService.js";
+import { resolveConfig } from "../services/configService.js";
+import * as activityStateRepository from "../repositories/activityStateRepository.js";
 import { buildMatch, getRecentEvents } from "../services/activityService.js";
 import { createRequire } from 'module';
 
@@ -255,7 +257,12 @@ adminRouter.get("/devices", async (_req, res, next) => {
   try {
     const devices = await Device.find().sort({ lastSeen: -1 }).lean();
     const deviceIds = devices.map((d) => d.deviceId).filter(Boolean);
-    const sessionsByDeviceId = await findActiveSessionsByDeviceIds(deviceIds);
+    const [sessionsByDeviceId, config, states] = await Promise.all([
+      findActiveSessionsByDeviceIds(deviceIds),
+      resolveConfig(null),
+      activityStateRepository.findByDeviceObjectIds(devices.map((d) => d._id)),
+    ]);
+    const stateByMongoId = new Map(states.map((state) => [String(state.deviceId), state]));
 
     res.json(
       devices.map((d) => {
@@ -267,6 +274,11 @@ adminRouter.get("/devices", async (_req, res, next) => {
               email: session.userId.email || null,
             }
           : null;
+        const presenceView = buildActivityView({
+          state: stateByMongoId.get(String(d._id)) || {},
+          device: d,
+          config,
+        });
 
         return {
           deviceId: d.deviceId || null,
@@ -279,7 +291,7 @@ adminRouter.get("/devices", async (_req, res, next) => {
           firstSeen: d.firstSeen,
           lastSeen: d.lastSeen,
           lastLoginAt: d.lastLoginAt || null,
-          online: isOnline(d.lastSeen),
+          online: presenceView.online,
           activeUser,
           activeSessionId: session?._id || null,
           employee: activeUser,
