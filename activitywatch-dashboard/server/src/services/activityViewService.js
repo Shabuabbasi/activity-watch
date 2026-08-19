@@ -26,7 +26,10 @@ export function buildActivityView({ state = {}, device = null, config, now = new
     ? Math.max(0, Math.round((now.getTime() - new Date(state.lastInputAt).getTime()) / 1000))
     : null;
 
-  const lastAlive = latestAliveAt(device?.lastSeen, state.lastSignalAt);
+  const lastAlive = latestAliveAt(
+    device?.lastSeen,
+    state.lastSignalSource === "reaper" ? null : state.lastSignalAt
+  );
   const windowMs = (Number(config?.offlineThresholdSeconds) || 300) * 1000;
   const presence = presenceFor(lastAlive, windowMs, now.getTime());
 

@@ -38,9 +38,26 @@ test("fresh confirmed idle stays idle while the device is online", () => {
     state: {
       state: "confirmed_idle",
       lastSignalAt: now,
+      lastSignalSource: "agent",
     },
     device: { lastSeen: now },
   });
   assert.equal(view.presence, "online");
   assert.equal(view.activityState, "confirmed_idle");
+});
+
+test("a reaper timestamp does not keep a dead device idle", () => {
+  const now = new Date("2026-08-19T10:00:00.000Z");
+  const view = buildActivityView({
+    config: DEFAULT_IDLE_CONFIG,
+    now,
+    state: {
+      state: "confirmed_idle",
+      lastSignalAt: now,
+      lastSignalSource: "reaper",
+    },
+    device: { lastSeen: new Date("2026-08-08T10:00:00.000Z") },
+  });
+  assert.equal(view.presence, "offline");
+  assert.equal(view.activityState, "offline");
 });

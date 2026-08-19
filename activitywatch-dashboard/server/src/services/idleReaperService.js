@@ -90,7 +90,7 @@ async function evaluate({ state, now }) {
 
   const userId = await resolveUserIdForDevice(device);
   const config = await resolveConfig(null);
-  const lastAlive = latestAliveAt(device.lastSeen, state.lastSignalAt);
+  const lastAlive = latestAliveAt(device.lastSeen);
   const presence = presenceFor(lastAlive, config.offlineThresholdSeconds * 1000, now.getTime());
 
   // Offline devices are halted without touching the events collection: their time is

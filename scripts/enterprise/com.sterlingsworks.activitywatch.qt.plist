@@ -15,8 +15,6 @@
 		<string>/usr/bin/open</string>
 		<string>-a</string>
 		<string>@APP@</string>
-		<string>--args</string>
-		<string>--autostarted</string>
 	</array>
 
 	<key>RunAtLoad</key>

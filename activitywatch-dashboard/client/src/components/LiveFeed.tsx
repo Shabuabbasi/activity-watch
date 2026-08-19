@@ -83,8 +83,19 @@ export function LiveFeed(props: LiveFeedProps) {
     loadPath
   );
 
+  const newest = events[0];
+  const newestAgeMs = newest ? Date.now() - Date.parse(newest.eventTimestamp) : Infinity;
+  const ingestLive = Number.isFinite(newestAgeMs) && newestAgeMs < 2 * 60 * 1000;
+
   return (
-    <SectionCard title={title} action={<Badge tone="online">live</Badge>}>
+    <SectionCard
+      title={title}
+      action={
+        <Badge tone={ingestLive ? "online" : "offline"}>
+          {ingestLive ? "live" : "no new events"}
+        </Badge>
+      }
+    >
       {events.length === 0 && loading ? (
         <TableSkeleton rows={5} cols={2} />
       ) : events.length === 0 ? (

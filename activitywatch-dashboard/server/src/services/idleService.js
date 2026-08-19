@@ -239,7 +239,10 @@ export async function applySignals({ device, userId = null, signals = {}, now = 
     device.lastSeen = now;
   }
 
-  const lastAlive = latestAliveAt(device.lastSeen, state.lastSignalAt);
+  const lastAlive =
+    source === "reaper"
+      ? latestAliveAt(device.lastSeen)
+      : latestAliveAt(device.lastSeen, state.lastSignalAt);
   const presence = presenceFor(lastAlive, config.offlineThresholdSeconds * 1000, now.getTime());
 
   const foreground = {
@@ -274,8 +277,8 @@ export async function applySignals({ device, userId = null, signals = {}, now = 
         foregroundApp: foreground.app || null,
         foregroundTitle: foreground.title || null,
         foregroundUrl: foreground.url || null,
-        lastSignalAt: now,
-        lastSignalSource: source,
+        lastSignalAt: source === "reaper" ? state.lastSignalAt || null : now,
+        lastSignalSource: source === "reaper" ? state.lastSignalSource || "reaper" : source,
         ...(signals.agentVersion ? { agentVersion: signals.agentVersion } : {}),
       },
     });
