@@ -292,16 +292,8 @@ class AwClient:
 
         last_input = self._read_last_input(buckets, moment)
         foreground = self._read_foreground(buckets, moment)
-        source = IdleSource.ACTIVITYWATCH
-
-        if last_input is None:
-            hid_idle = macos_hid_idle_seconds()
-            if hid_idle is not None:
-                last_input = moment - timedelta(seconds=hid_idle)
-                source = IdleSource.HID
-                logger.debug("No usable AFK event; using HIDIdleTime (%.1fs idle)", hid_idle)
-            else:
-                source = IdleSource.NONE
+        source = IdleSource.ACTIVITYWATCH if last_input is not None else IdleSource.NONE
+        last_input, source = _apply_hid_if_newer(last_input, source, moment)
 
         return LocalSignals(
             hostname=buckets.hostname,
@@ -384,6 +376,23 @@ def _clean_text(value: Any, limit: int) -> Optional[str]:
     if not stripped:
         return None
     return stripped[:limit]
+
+
+def _apply_hid_if_newer(
+    last_input: Optional[datetime], source: IdleSource, moment: datetime
+) -> Tuple[Optional[datetime], IdleSource]:
+    """Keyboard/mouse always beats a stale AFK event.
+
+    A long `not-afk` or leftover `afk` pulse can keep last-input in the past while
+    the employee is already typing. HIDIdleTime is the actual input clock.
+    """
+    hid_idle = macos_hid_idle_seconds()
+    if hid_idle is None:
+        return last_input, source
+    hid_last = moment - timedelta(seconds=hid_idle)
+    if last_input is None or hid_last > last_input:
+        return hid_last, IdleSource.HID
+    return last_input, source
 
 
 def _idle_seconds(last_input: Optional[datetime], now: datetime) -> Optional[float]:

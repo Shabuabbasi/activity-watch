@@ -66,12 +66,11 @@ function idleStartFrom(state, nowMs) {
 }
 
 // Keyboard/mouse return. A heartbeat (no idleSeconds) is only proof the agent
-// is alive. Dialog HID inside the grace window is not work.
-function isPhysicalReturn({ lastInputMs, stateSinceMs, idleSeconds, nowMs }) {
-  if (!lastInputMs || !stateSinceMs) return false;
-  if (lastInputMs <= stateSinceMs) return false;
+// is alive. Dialog HID inside the grace window is not work. AFK last-input can
+// stay stuck before idle started; HID idleSeconds is the real "I typed" signal.
+function isPhysicalReturn({ stateSinceMs, idleSeconds, nowMs }) {
+  if (!stateSinceMs) return false;
   if (nowMs - stateSinceMs <= POPUP_DISMISS_GRACE_MS) return false;
-  if (lastInputMs <= stateSinceMs + POPUP_DISMISS_GRACE_MS) return false;
   if (!Number.isFinite(idleSeconds)) return false;
   return idleSeconds <= RESUME_IDLE_SECONDS;
 }
@@ -174,13 +173,12 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
     const sessionBegan = ms(state.stateSince) || ms(state.popupExpiresAt);
     const hasOpenSession = hasIdleSession || hasBreakSession;
     const staleConfirmGraceMs = (Number(config?.offlineThresholdSeconds) || 300) * 1000;
-    // lastSeen from before the popup/confirm is stale for a short window. After the
-    // offline threshold, the employee is actually gone — do not stay Idle forever.
+    // lastSeen from before (or at) the popup/confirm is not proof the Mac went dark.
+    // Closing there produces a 0s "Closed at offline boundary" row. After the
+    // offline threshold the employee is actually gone — do not stay Idle forever.
+    const closeWouldBeEmpty = Boolean(sessionBegan) && boundary.getTime() <= sessionBegan;
     const recentlyConfirmed =
-      hasOpenSession &&
-      sessionBegan &&
-      boundary.getTime() < sessionBegan &&
-      nowMs - sessionBegan < staleConfirmGraceMs;
+      hasOpenSession && closeWouldBeEmpty && nowMs - sessionBegan < staleConfirmGraceMs;
     if (recentlyConfirmed) {
       // Fall through and keep evaluating idle / break as if still online.
     } else {
@@ -380,7 +378,14 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
         nowMs,
       })
     ) {
-      const endedAt = new Date(Math.min(lastInputMs, capAt));
+      const hidMs = Number.isFinite(reportedIdleSeconds)
+        ? nowMs - reportedIdleSeconds * 1000
+        : 0;
+      const returnedMs =
+        lastInputMs && lastInputMs > startedMs + POPUP_DISMISS_GRACE_MS
+          ? lastInputMs
+          : hidMs || lastInputMs;
+      const endedAt = new Date(Math.min(Math.max(returnedMs || startedMs, startedMs), capAt));
       if (hasIdleSession) {
         commands.push({
           type: COMMANDS.CLOSE_IDLE_SESSION,

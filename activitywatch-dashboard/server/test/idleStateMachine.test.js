@@ -222,6 +222,21 @@ test("HID reset in the seconds after confirm does not end idle", () => {
   assert.equal(new Date(result.state.lastInputAt).getTime(), lastInputAt.getTime());
 });
 
+test("popup click with HID idle 0 within 15s does not fake a return to work", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(8),
+      lastInputAt: agoSeconds(400),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: agoSeconds(0), idleSeconds: 0 },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.deepEqual(result.commands, []);
+});
+
 test("any input ends confirmed idle automatically, with no second popup", () => {
   const returnedAt = agoSeconds(3);
   const result = run({
@@ -290,6 +305,23 @@ test("keyboard or mouse within 30 minutes ends confirmed idle at that moment", (
   const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
   assert.equal(closed.endReason, "input_resumed");
   assert.equal(closed.at.getTime(), returnedAt.getTime());
+});
+
+test("HID idle of 0 ends confirmed idle even when AFK last-input is still before idle started", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(20 * 60),
+      lastInputAt: agoSeconds(26 * 60),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: agoSeconds(26 * 60), idleSeconds: 0 },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.WORKING);
+  const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
+  assert.equal(closed.endReason, "input_resumed");
+  assert.ok(closed.at.getTime() >= agoSeconds(1).getTime());
 });
 
 test("a late tick never bills more than idleMax seconds of confirmed idle", () => {
@@ -410,6 +442,22 @@ test("a stale lastSeen from before confirm does not wipe idle to 0s", () => {
       activeIdleSessionId: "idle-1",
     },
     signals: { presence: PRESENCE.OFFLINE, lastSeenAt: agoSeconds(40), lastInputAt: agoSeconds(400) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.ok(!typesOf(result).includes(COMMANDS.CLOSE_IDLE_SESSION));
+});
+
+test("a lastSeen equal to confirm time does not create a 0s offline close", () => {
+  const confirmedAt = agoSeconds(8);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: confirmedAt,
+      lastInputAt: agoSeconds(400),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { presence: PRESENCE.OFFLINE, lastSeenAt: confirmedAt, lastInputAt: agoSeconds(400) },
   });
 
   assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
@@ -825,4 +873,45 @@ test("break cap closes exactly at stateSince + breakMaxSeconds", () => {
     commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).at.getTime(),
     started.getTime() + CONFIG.breakMaxSeconds * 1000
   );
+});
+
+test("keyboard or mouse during a break does not end the break", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: agoSeconds(120),
+      activeBreakSessionId: "break-1",
+    },
+    signals: { lastInputAt: agoSeconds(0), idleSeconds: 0 },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
+  assert.deepEqual(result.commands, []);
+});
+
+test("lid close / offline while working opens no idle session", () => {
+  const result = run({
+    state: { state: ACTIVITY_STATES.WORKING, stateSince: agoSeconds(60), lastInputAt: agoSeconds(10) },
+    signals: { presence: PRESENCE.OFFLINE, lastSeenAt: agoSeconds(400) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.OFFLINE);
+  assert.ok(!typesOf(result).includes(COMMANDS.OPEN_IDLE_SESSION));
+});
+
+test("offline after confirmed idle closes at lastSeen, not after it", () => {
+  const lastSeenAt = agoSeconds(400);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(900),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { presence: PRESENCE.OFFLINE, lastSeenAt },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.OFFLINE);
+  const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
+  assert.equal(closed.at.getTime(), lastSeenAt.getTime());
+  assert.ok(closed.at.getTime() < NOW.getTime());
 });

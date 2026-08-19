@@ -23,3 +23,15 @@ export function latestAliveAt(...timestamps) {
   if (!times.length) return null;
   return new Date(Math.max(...times));
 }
+
+// Ingest presence: the Mac contacted us *now*. Never $set lastSeen to the event
+// timestamp — flushing a queued hour-old heartbeat would rewind lastSeen and
+// flap the device offline (and close a brand-new idle session at 0s).
+export function ingestLastSeenUpdate(contactedAt, eventStart) {
+  const seenAt = contactedAt instanceof Date ? contactedAt : new Date(contactedAt);
+  const firstSeen = eventStart instanceof Date ? eventStart : new Date(eventStart);
+  return {
+    $max: { lastSeen: seenAt },
+    $min: { firstSeen },
+  };
+}

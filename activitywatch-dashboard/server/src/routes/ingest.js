@@ -2,6 +2,7 @@ import { Router } from "express";
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { Device } from "../models/Device.js";
 import { parseBucketId, eventTypeForClient } from "../utils/bucket.js";
+import { ingestLastSeenUpdate } from "../utils/presence.js";
 import { emitActivity } from "../sockets/index.js";
 import { ingestLimiter } from "../middleware/rateLimit.js";
 import { ingestAuthChain } from "../middleware/ingestAuth.js";
@@ -80,8 +81,7 @@ ingestRouter.post(
       // rewinds lastSeen and flaps the device offline on every 15s Devices poll.
       const seenAt = new Date();
       const deviceUpdate = {
-        $max: { lastSeen: seenAt },
-        $min: { firstSeen: start },
+        ...ingestLastSeenUpdate(seenAt, start),
         $addToSet: { clients: client },
         ...(isNewEvent ? { $inc: { eventCount: 1, totalDuration: duration } } : {}),
       };

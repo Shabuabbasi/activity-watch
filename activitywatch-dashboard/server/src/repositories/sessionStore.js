@@ -46,6 +46,14 @@ export function createSessionStore(Model) {
 
     // Clock skew or an offline boundary before the start must not yield negative time.
     const boundedEnd = new Date(Math.max(new Date(endTime).getTime(), new Date(open.startTime).getTime()));
+    const durationSeconds = secondsBetween(open.startTime, boundedEnd);
+
+    // A 0s session is not idle (or break): confirm and close landed on the same
+    // second. Drop the row so attendance counts and reports never include it.
+    if (durationSeconds === 0) {
+      await Model.deleteOne({ _id: open._id, status: "active" });
+      return null;
+    }
 
     return Model.findOneAndUpdate(
       { _id: open._id, status: "active" },
@@ -54,7 +62,7 @@ export function createSessionStore(Model) {
           endTime: boundedEnd,
           endReason,
           status,
-          durationSeconds: secondsBetween(open.startTime, boundedEnd),
+          durationSeconds,
         },
       },
       { returnDocument: "after" }
@@ -69,7 +77,14 @@ export function createSessionStore(Model) {
     if (status) filter.status = status;
     // Overlap semantics: any session touching the window is included.
     if (to) filter.startTime = { $lte: new Date(to) };
-    if (from) filter.$or = [{ endTime: null }, { endTime: { $gte: new Date(from) } }];
+    if (from) {
+      filter.$and = [{ $or: [{ endTime: null }, { endTime: { $gte: new Date(from) } }] }];
+    }
+    // Hide 0s offline-boundary ghosts (confirm + stale lastSeen on the same second).
+    filter.$and = [
+      ...(filter.$and || []),
+      { $or: [{ status: "active" }, { durationSeconds: { $gt: 0 } }] },
+    ];
 
     const limit = Math.min(Math.max(1, pageSize), MAX_PAGE_SIZE);
     const skip = (Math.max(1, page) - 1) * limit;
@@ -92,10 +107,17 @@ export function createSessionStore(Model) {
     if (userIds) filter.userId = { $in: toObjectIds(userIds) };
     if (deviceIds) filter.deviceId = { $in: toObjectIds(deviceIds) };
 
-    return Model.find(filter)
-      .select("userId deviceId startTime endTime status")
+    const rows = await Model.find(filter)
+      .select("userId deviceId startTime endTime status durationSeconds")
       .sort({ startTime: 1 })
       .lean();
+
+    return rows.filter((session) => {
+      if (session.status === "active") return true;
+      if (Number(session.durationSeconds) > 0) return true;
+      if (!session.endTime) return true;
+      return secondsBetween(session.startTime, session.endTime) > 0;
+    });
   }
 
   return { openSession, closeSession, listSessions, findOverlapping };

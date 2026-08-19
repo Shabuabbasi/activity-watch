@@ -243,3 +243,14 @@ test("schedule windows clip idle and break the same way", () => {
   assert.equal(totals.confirmedIdleSeconds, minutes(10));
   assert.equal(totals.breakSeconds, minutes(90));
 });
+
+test("a 0-second idle interval does not increase confirmed idle or session deductions", () => {
+  const instant = at("11:00");
+  const totals = computeAttendance({
+    credit: credit({ active: [span("09:00", "12:00")] }),
+    idle: [{ start: instant, end: instant }],
+  });
+
+  assert.equal(totals.confirmedIdleSeconds, 0);
+  assert.equal(totals.netWorkingSeconds, minutes(180));
+});
