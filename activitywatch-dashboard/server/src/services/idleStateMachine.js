@@ -173,9 +173,15 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
     const boundary = signals.lastSeenAt ? new Date(signals.lastSeenAt) : now;
     const sessionBegan = ms(state.stateSince) || ms(state.popupExpiresAt);
     const hasOpenSession = hasIdleSession || hasBreakSession;
-    // lastSeen from before the popup/confirm is stale. Closing there would bill 0s
-    // of idle even though the agent just proved it was alive.
-    if (hasOpenSession && sessionBegan && boundary.getTime() < sessionBegan) {
+    const staleConfirmGraceMs = (Number(config?.offlineThresholdSeconds) || 300) * 1000;
+    // lastSeen from before the popup/confirm is stale for a short window. After the
+    // offline threshold, the employee is actually gone — do not stay Idle forever.
+    const recentlyConfirmed =
+      hasOpenSession &&
+      sessionBegan &&
+      boundary.getTime() < sessionBegan &&
+      nowMs - sessionBegan < staleConfirmGraceMs;
+    if (recentlyConfirmed) {
       // Fall through and keep evaluating idle / break as if still online.
     } else {
       if (hasIdleSession) {

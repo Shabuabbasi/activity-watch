@@ -14,3 +14,33 @@ test("buildActivityView reflects allowUserQuit when enabled in config", () => {
   });
   assert.equal(view.policy.allowUserQuit, true);
 });
+
+test("stale confirmed idle with no recent heartbeat is shown as offline untracked", () => {
+  const now = new Date("2026-08-19T10:00:00.000Z");
+  const view = buildActivityView({
+    config: DEFAULT_IDLE_CONFIG,
+    now,
+    state: {
+      state: "confirmed_idle",
+      lastSignalAt: new Date("2026-08-08T10:00:00.000Z"),
+    },
+    device: { lastSeen: new Date("2026-08-08T10:00:00.000Z") },
+  });
+  assert.equal(view.presence, "offline");
+  assert.equal(view.activityState, "offline");
+});
+
+test("fresh confirmed idle stays idle while the device is online", () => {
+  const now = new Date("2026-08-19T10:00:00.000Z");
+  const view = buildActivityView({
+    config: DEFAULT_IDLE_CONFIG,
+    now,
+    state: {
+      state: "confirmed_idle",
+      lastSignalAt: now,
+    },
+    device: { lastSeen: now },
+  });
+  assert.equal(view.presence, "online");
+  assert.equal(view.activityState, "confirmed_idle");
+});

@@ -416,6 +416,25 @@ test("a stale lastSeen from before confirm does not wipe idle to 0s", () => {
   assert.ok(!typesOf(result).includes(COMMANDS.CLOSE_IDLE_SESSION));
 });
 
+test("confirmed idle from days ago with no heartbeats becomes offline untracked", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(11 * 24 * 3600),
+      lastInputAt: agoSeconds(11 * 24 * 3600),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: {
+      presence: PRESENCE.OFFLINE,
+      lastSeenAt: agoSeconds(11 * 24 * 3600 + 40),
+      lastInputAt: agoSeconds(11 * 24 * 3600),
+    },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.OFFLINE);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_IDLE_SESSION).status, "closed_offline");
+});
+
 test("going offline closes an open break at the last heartbeat", () => {
   const lastSeenAt = agoSeconds(400);
   const result = run({

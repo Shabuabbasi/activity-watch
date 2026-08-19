@@ -1,5 +1,5 @@
 import { ACTIVITY_STATES, POPUP_COPY, AGENT_HEARTBEAT_SECONDS } from "../utils/idleDefaults.js";
-import { PRESENCE } from "../utils/presence.js";
+import { PRESENCE, presenceFor, latestAliveAt } from "../utils/presence.js";
 
 // Wire format for the two axes the UI and the desktop agent both consume:
 // presence (online/offline) and activity state (working ... on break). Kept free of
@@ -26,13 +26,24 @@ export function buildActivityView({ state = {}, device = null, config, now = new
     ? Math.max(0, Math.round((now.getTime() - new Date(state.lastInputAt).getTime()) / 1000))
     : null;
 
+  const lastAlive = latestAliveAt(device?.lastSeen, state.lastSignalAt);
+  const windowMs = (Number(config?.offlineThresholdSeconds) || 300) * 1000;
+  const presence = presenceFor(lastAlive, windowMs, now.getTime());
+
+  // Stale ActivityState documents can still say confirmed_idle days after the Mac
+  // went dark. That time is untracked — never Idle — once heartbeats have stopped.
+  let activityState = state.state || ACTIVITY_STATES.WORKING;
+  if (presence === PRESENCE.OFFLINE) {
+    activityState = ACTIVITY_STATES.OFFLINE;
+  }
+
   return {
     hostname: state.hostname || device?.hostname || null,
     deviceId: state.deviceId || device?._id || null,
     userId: state.userId || null,
-    presence: state.presence || PRESENCE.OFFLINE,
-    online: state.presence === PRESENCE.ONLINE,
-    activityState: state.state || ACTIVITY_STATES.WORKING,
+    presence,
+    online: presence === PRESENCE.ONLINE,
+    activityState,
     previousState: state.previousState || null,
     stateSince: state.stateSince || null,
     lastInputAt: state.lastInputAt || null,
@@ -43,11 +54,11 @@ export function buildActivityView({ state = {}, device = null, config, now = new
       title: state.foregroundTitle || null,
       url: state.foregroundUrl || null,
     },
-    onBreak: state.state === ACTIVITY_STATES.BREAK,
+    onBreak: activityState === ACTIVITY_STATES.BREAK,
     activeIdleSessionId: state.activeIdleSessionId || null,
     activeBreakSessionId: state.activeBreakSessionId || null,
-    popup,
-    lastSeen: device?.lastSeen || null,
+    popup: presence === PRESENCE.ONLINE ? popup : null,
+    lastSeen: device?.lastSeen || lastAlive || null,
     policy: {
       passiveThresholdSeconds: config.passiveThresholdSeconds,
       idleTimeoutSeconds: config.idleTimeoutSeconds,

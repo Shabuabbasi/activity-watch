@@ -154,8 +154,8 @@ export function Employees() {
             </table>
             <Pagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} />
             <p className="mt-4 text-xs text-[var(--color-muted)]">
-              Presence is whether the employee's device is sending heartbeats. Activity is what they are
-              doing. The two are independent: an online device can be idle, and offline time is untracked.
+              Presence is whether the device is sending heartbeats. Activity is what they are doing
+              only while online. If the Mac is offline, activity is Offline (untracked) — never Idle.
             </p>
           </div>
         )}
