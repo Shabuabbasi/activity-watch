@@ -10,7 +10,7 @@ const STATE_NOTES: Record<ActivityState, string> = {
   passive_work: "Reading or reviewing without input. Counted as working time.",
   meeting: "In a call. Counted as working time.",
   possible_idle: "No input for a while. Still counted as working time until it is confirmed.",
-  confirmed_idle: "Confirmed idle. This time is deducted from working time.",
+  confirmed_idle: "Confirmed idle since the activity check timed out. Deducted until keyboard/mouse activity, or until the idle maximum (then untracked).",
   break: "On an intentional break. This time is deducted from working time.",
   left: "Outside work hours, signed out, or past an idle/break cap. This time is untracked.",
   offline: "The device is not reporting. This time is untracked, neither working nor idle.",

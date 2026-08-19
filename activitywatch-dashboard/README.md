@@ -198,15 +198,20 @@ Popup "Activity Check" — "You have been inactive for a while. Are you still wo
   └─ no answer in popupCountdownSeconds (60s) → CONFIRMED_IDLE + IdleSession (reason no_response)
 
 CONFIRMED_IDLE
-  └─ any input → WORKING immediately, IdleSession closed at the input timestamp,
-                 no second popup, no user interaction required
+  ├─ keyboard/mouse within idleMaxSeconds (1800s)  → WORKING
+  │     IdleSession closed at the input timestamp
+  └─ no input for idleMaxSeconds                   → LEFT (untracked)
+        IdleSession closed at popup-timeout + idleMax; never more than 30 minutes
 
 BREAK
   └─ persists until "Resume Work". Input during a break does NOT end it.
-```
+     The confirmed-idle cap does not apply.
 
-Confirmed idle is timed from the moment the grace period ended (`lastInput + idleTimeout`),
-so the first five minutes of inactivity are never billed as idle.
+Confirmed idle is timed from the moment the Activity Check countdown expires,
+not from last input. The first stretch of inactivity (the idle timeout plus the
+popup countdown) is never billed as idle. Heartbeats only prove the agent is
+alive; they do not count as work and do not end confirmed idle.
+```
 
 ### Screen off / locked vs sleep / offline
 

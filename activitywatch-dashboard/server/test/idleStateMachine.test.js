@@ -107,11 +107,9 @@ test("an unanswered popup confirms idle when the countdown expires", () => {
 
   const opened = commandOf(result, COMMANDS.OPEN_IDLE_SESSION);
   assert.equal(opened.reason, "no_response");
-  // Idle starts where the grace period ended, not where input stopped.
-  assert.equal(
-    opened.at.getTime(),
-    lastInputAt.getTime() + CONFIG.idleTimeoutSeconds * 1000
-  );
+  // Idle starts when the popup timed out, not when input stopped.
+  assert.equal(opened.at.getTime(), agoSeconds(40).getTime());
+  assert.equal(result.state.stateSince.getTime(), agoSeconds(40).getTime());
   assert.equal(result.state.popupExpiresAt, null);
 });
 
@@ -183,6 +181,47 @@ test("Start Break while already confirmed idle closes the idle session", () => {
   assert.equal(commandOf(result, COMMANDS.CLOSE_IDLE_SESSION).endReason, "break_started");
 });
 
+test("popup timeout still confirms idle when HID reset looks like fresh input", () => {
+  const lastInputAt = agoSeconds(400);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.POSSIBLE_IDLE,
+      stateSince: agoSeconds(60),
+      lastInputAt,
+      popupNonce: "nonce-1",
+      popupShownAt: agoSeconds(60),
+      popupExpiresAt: agoSeconds(1),
+      lastPopupAt: agoSeconds(60),
+    },
+    signals: { lastInputAt: agoSeconds(0) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.deepEqual(typesOf(result), [COMMANDS.OPEN_IDLE_SESSION, COMMANDS.DISMISS_POPUP]);
+  assert.equal(
+    commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(),
+    agoSeconds(1).getTime()
+  );
+  assert.equal(new Date(result.state.lastInputAt).getTime(), lastInputAt.getTime());
+});
+
+test("HID reset in the seconds after confirm does not end idle", () => {
+  const lastInputAt = agoSeconds(400);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(2),
+      lastInputAt,
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: agoSeconds(0) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.deepEqual(result.commands, []);
+  assert.equal(new Date(result.state.lastInputAt).getTime(), lastInputAt.getTime());
+});
+
 test("any input ends confirmed idle automatically, with no second popup", () => {
   const returnedAt = agoSeconds(3);
   const result = run({
@@ -192,7 +231,7 @@ test("any input ends confirmed idle automatically, with no second popup", () => 
       activeIdleSessionId: "idle-1",
       lastPopupAt: agoSeconds(660),
     },
-    signals: { lastInputAt: returnedAt },
+    signals: { lastInputAt: returnedAt, idleSeconds: 0 },
   });
 
   assert.equal(result.state.state, ACTIVITY_STATES.WORKING);
@@ -215,6 +254,72 @@ test("confirmed idle persists while there is still no input", () => {
   });
 
   assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.deepEqual(result.commands, []);
+});
+
+test("a heartbeat during confirmed idle is not treated as work", () => {
+  const lastInputAt = agoSeconds(1200);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(600),
+      lastInputAt,
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: agoSeconds(0) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.deepEqual(result.commands, []);
+  assert.equal(new Date(result.state.lastInputAt).getTime(), lastInputAt.getTime());
+});
+
+test("keyboard or mouse within 30 minutes ends confirmed idle at that moment", () => {
+  const returnedAt = agoSeconds(12 * 60);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(20 * 60),
+      lastInputAt: agoSeconds(26 * 60),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: returnedAt, idleSeconds: 0 },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.WORKING);
+  const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
+  assert.equal(closed.endReason, "input_resumed");
+  assert.equal(closed.at.getTime(), returnedAt.getTime());
+});
+
+test("a late tick never bills more than idleMax seconds of confirmed idle", () => {
+  const started = agoSeconds(CONFIG.idleMaxSeconds + 90);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: started,
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { lastInputAt: started, idleSeconds: CONFIG.idleMaxSeconds + 90 },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  const closed = commandOf(result, COMMANDS.CLOSE_IDLE_SESSION);
+  assert.equal(closed.at.getTime(), started.getTime() + CONFIG.idleMaxSeconds * 1000);
+  assert.ok(closed.at.getTime() - started.getTime() === CONFIG.idleMaxSeconds * 1000);
+});
+
+test("the idle cap does not apply to an open break", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: agoSeconds(CONFIG.idleMaxSeconds + 60),
+      activeBreakSessionId: "break-1",
+    },
+    signals: { lastInputAt: agoSeconds(1), idleSeconds: 0 },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
   assert.deepEqual(result.commands, []);
 });
 
@@ -296,6 +401,21 @@ test("going offline closes an open idle session at the last heartbeat", () => {
   assert.equal(closed.endReason, "offline_gap");
 });
 
+test("a stale lastSeen from before confirm does not wipe idle to 0s", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.CONFIRMED_IDLE,
+      stateSince: agoSeconds(10),
+      lastInputAt: agoSeconds(400),
+      activeIdleSessionId: "idle-1",
+    },
+    signals: { presence: PRESENCE.OFFLINE, lastSeenAt: agoSeconds(40), lastInputAt: agoSeconds(400) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.ok(!typesOf(result).includes(COMMANDS.CLOSE_IDLE_SESSION));
+});
+
 test("going offline closes an open break at the last heartbeat", () => {
   const lastSeenAt = agoSeconds(400);
   const result = run({
@@ -370,9 +490,28 @@ test("with the popup disabled the idle timeout confirms idle directly", () => {
   assert.equal(commandOf(result, COMMANDS.OPEN_IDLE_SESSION).reason, "popup_disabled");
 });
 
-test("the popup is not re-shown within one idle timeout of the previous prompt", () => {
+test("an unanswered prompt whose countdown has elapsed confirms idle instead of waiting to re-prompt", () => {
+  const lastPopupAt = agoSeconds(90);
   const result = run({
-    state: { state: ACTIVITY_STATES.POSSIBLE_IDLE, stateSince: agoSeconds(60), lastPopupAt: agoSeconds(60) },
+    state: { state: ACTIVITY_STATES.POSSIBLE_IDLE, stateSince: agoSeconds(90), lastPopupAt },
+    signals: { lastInputAt: agoSeconds(400) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
+  assert.deepEqual(typesOf(result), [COMMANDS.OPEN_IDLE_SESSION]);
+  assert.equal(
+    commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(),
+    lastPopupAt.getTime() + CONFIG.popupCountdownSeconds * 1000
+  );
+});
+
+test("the popup is not re-shown while its countdown is still running", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.POSSIBLE_IDLE,
+      stateSince: agoSeconds(20),
+      lastPopupAt: agoSeconds(20),
+    },
     signals: { lastInputAt: agoSeconds(400) },
   });
 
@@ -409,10 +548,7 @@ test("confirm_idle from the agent opens the session the reaper would have opened
 
   assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
   assert.deepEqual(typesOf(result), [COMMANDS.OPEN_IDLE_SESSION, COMMANDS.DISMISS_POPUP]);
-  assert.equal(
-    commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(),
-    lastInputAt.getTime() + CONFIG.idleTimeoutSeconds * 1000
-  );
+  assert.equal(commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(), agoSeconds(1).getTime());
 });
 
 test("idle never starts in the future when input is very recent", () => {
@@ -447,7 +583,7 @@ const WORKDAY = {
   timeZone: "UTC",
 };
 
-test("confirmed idle starts at lastInput plus idleTimeoutSeconds", () => {
+test("confirmed idle starts at the popup timeout", () => {
   const lastInputAt = agoSeconds(400);
   const result = run({
     state: {
@@ -459,15 +595,12 @@ test("confirmed idle starts at lastInput plus idleTimeoutSeconds", () => {
     signals: { lastInputAt },
   });
   assert.equal(result.state.state, ACTIVITY_STATES.CONFIRMED_IDLE);
-  assert.equal(
-    commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(),
-    lastInputAt.getTime() + CONFIG.idleTimeoutSeconds * 1000
-  );
+  assert.equal(commandOf(result, COMMANDS.OPEN_IDLE_SESSION).at.getTime(), agoSeconds(40).getTime());
 });
 
-test("idle cap closes the session at exactly lastInput + idleTimeout + idleMax and goes LEFT", () => {
+test("idle cap closes the session at exactly popup-timeout + idleMax and goes LEFT", () => {
   const lastInputAt = agoSeconds(CONFIG.idleTimeoutSeconds + CONFIG.idleMaxSeconds + 30);
-  const expectedCap = new Date(lastInputAt.getTime() + (CONFIG.idleTimeoutSeconds + CONFIG.idleMaxSeconds) * 1000);
+  const expectedCap = agoSeconds(20);
   const result = run({
     state: {
       state: ACTIVITY_STATES.CONFIRMED_IDLE,
@@ -504,7 +637,7 @@ test("fresh input after LEFT inside work hours resumes working", () => {
       state: ACTIVITY_STATES.LEFT,
       stateSince: agoSeconds(120),
     },
-    signals: { lastInputAt: agoSeconds(2), schedule: WORKDAY },
+    signals: { lastInputAt: agoSeconds(2), idleSeconds: 0, schedule: WORKDAY },
   });
 
   assert.equal(result.state.state, ACTIVITY_STATES.WORKING);

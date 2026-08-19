@@ -2,8 +2,9 @@ import { Device } from "../models/Device.js";
 import { ActivityEvent } from "../models/ActivityEvent.js";
 import { User } from "../models/User.js";
 import { ApiError } from "../middleware/error.js";
-import { presenceFor } from "../utils/presence.js";
+import { presenceFor, latestAliveAt } from "../utils/presence.js";
 import { scheduleFromUser } from "../utils/workSchedule.js";
+import { ACTIVITY_STATES } from "../utils/idleDefaults.js";
 import { transition, COMMANDS, INTENTS } from "./idleStateMachine.js";
 import { isMeeting } from "./meetingDetectionService.js";
 import { isReading } from "./readingDetectionService.js";
@@ -230,8 +231,16 @@ export async function applySignals({ device, userId = null, signals = {}, now = 
     userId: resolvedUserId,
   });
 
-  const presence =
-    signals.presence || presenceFor(device.lastSeen, config.offlineThresholdSeconds * 1000, now.getTime());
+  if (source === "agent" || source === "api") {
+    // Popup Continue / timeout / Break POSTs are as much a heartbeat as /idle/state.
+    // Without this, lastSeen goes stale during Activity Check and the reaper closes
+    // the new idle session at the previous heartbeat (often 0 seconds).
+    await Device.updateOne({ _id: device._id }, { $set: { lastSeen: now } });
+    device.lastSeen = now;
+  }
+
+  const lastAlive = latestAliveAt(device.lastSeen, state.lastSignalAt);
+  const presence = presenceFor(lastAlive, config.offlineThresholdSeconds * 1000, now.getTime());
 
   const foreground = {
     app: signals.foreground?.app ?? state.foregroundApp,
@@ -243,8 +252,9 @@ export async function applySignals({ device, userId = null, signals = {}, now = 
   for (let attempt = 0; attempt < CAS_ATTEMPTS && state; attempt += 1) {
     const machineSignals = {
       presence,
-      lastSeenAt: device.lastSeen,
+      lastSeenAt: lastAlive || device.lastSeen,
       lastInputAt: mergeLastInput(state.lastInputAt, signals.lastInputAt, now),
+      idleSeconds: Number.isFinite(signals.idleSeconds) ? signals.idleSeconds : null,
       foreground,
       classification: classify(foreground, config),
       intent: signals.intent || null,
@@ -330,13 +340,17 @@ export async function reportAgentState({
   }
 
   const derived = await deriveSignalsFromEvents(hostname);
+  // Prefer the agent's HID measurement. Merging a growing not-afk event (or a
+  // dialog-reset AFK flip) would treat a heartbeat as keyboard/mouse activity.
+  const agentOrDerivedInput = reportedInput || derived.lastInputAt;
   const { view } = await applySignals({
     device,
     userId,
     source: "agent",
     now,
     signals: {
-      lastInputAt: mergeLastInput(derived.lastInputAt, reportedInput, now),
+      lastInputAt: agentOrDerivedInput,
+      idleSeconds: Number.isFinite(idleSeconds) ? idleSeconds : null,
       foreground: {
         app: foreground?.app ?? derived.foreground.app,
         title: foreground?.title ?? derived.foreground.title,
@@ -354,11 +368,19 @@ async function applyIntent({ device, userId = null, intent, nonce, breakReason }
   const resolvedUserId = userId || state?.userId || (await resolveUserIdForDevice(device));
 
   // Replies carrying a stale (or already-resolved) popup nonce are ignored instead of
-  // resurrecting a dismissed prompt. This is what makes the popup buttons safe to
-  // retry and guarantees no second prompt after an automatic return from idle.
+  // resurrecting a dismissed prompt. An unanswered-timeout confirm is the exception:
+  // if the prompt is still possible_idle, the agent and reaper must converge on
+  // CONFIRMED_IDLE even after the nonce was cleared.
   if (nonce && nonce !== state?.popupNonce) {
-    const config = await resolveConfigForUser(resolvedUserId);
-    return { ignored: true, view: buildActivityView({ state: state || {}, device, config }) };
+    const unansweredTimeout =
+      intent === INTENTS.CONFIRM_IDLE && state?.state === ACTIVITY_STATES.POSSIBLE_IDLE;
+    const newerPromptOpen =
+      Boolean(state?.popupNonce) &&
+      (!state.popupExpiresAt || new Date(state.popupExpiresAt).getTime() > Date.now());
+    if (!unansweredTimeout || newerPromptOpen) {
+      const config = await resolveConfigForUser(resolvedUserId);
+      return { ignored: true, view: buildActivityView({ state: state || {}, device, config }) };
+    }
   }
 
   const { view } = await applySignals({

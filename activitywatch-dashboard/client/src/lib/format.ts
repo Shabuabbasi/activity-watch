@@ -32,13 +32,14 @@ export function formatClock(date?: string | null): string {
   return new Date(date).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-export function formatDateTime(date?: string | null): string {
+export function formatDateTime(date?: string | null, options?: { seconds?: boolean }): string {
   if (!date) return "—";
   return new Date(date).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    ...(options?.seconds ? { second: "2-digit" } : {}),
   });
 }
 

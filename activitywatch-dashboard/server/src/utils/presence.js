@@ -13,3 +13,13 @@ export function isFresh(lastSeen, windowMs = ONLINE_WINDOW_MS, now = Date.now())
 export function presenceFor(lastSeen, windowMs = ONLINE_WINDOW_MS, now = Date.now()) {
   return isFresh(lastSeen, windowMs, now) ? PRESENCE.ONLINE : PRESENCE.OFFLINE;
 }
+
+// Heartbeats, popup replies, and the last state write are all proof of life.
+export function latestAliveAt(...timestamps) {
+  const times = timestamps
+    .filter(Boolean)
+    .map((value) => new Date(value).getTime())
+    .filter((value) => Number.isFinite(value));
+  if (!times.length) return null;
+  return new Date(Math.max(...times));
+}

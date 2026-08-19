@@ -216,7 +216,7 @@ CONFIRMED_IDLE  — any input → WORKING immediately (session closed at input t
 BREAK           — persists until “Resume Work”; input does not end it
 ```
 
-Confirmed idle is timed from `lastInput + idleTimeout`, so the first five minutes of inactivity are never billed as idle.
+Confirmed idle is timed from the Activity Check timeout, so the idle timeout plus the popup countdown are never billed as idle. Confirmed idle then lasts at most `idleMaxSeconds` (30 minutes by default); keyboard/mouse activity ends it earlier. Heartbeats do not count as work.
 
 ### Screen off vs sleep
 

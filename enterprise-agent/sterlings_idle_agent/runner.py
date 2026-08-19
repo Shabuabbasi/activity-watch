@@ -96,6 +96,12 @@ DIALOG_POLL_SECONDS = 2.0
 # Extra time a --once run allows a dialog beyond its own countdown.
 DIALOG_AWAIT_GRACE_SECONDS = 30.0
 
+# After Activity Check closes, macOS HIDIdleTime resets. Keep reporting the
+# pre-dialog last-input until real keyboard/mouse use is observed.
+_POST_POPUP_HOLD_SECONDS = 15.0
+_RESUME_IDLE_MAX_SECONDS = 2.0
+_RESUME_IDLE_CYCLES = 3
+
 _SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 # Reasons that trigger authentication on their own (no explicit human action).
@@ -204,6 +210,14 @@ class _PendingPopup:
     frozen_foreground: Optional[Dict[str, Any]] = None
 
 
+@dataclass
+class _InputHold:
+    frozen_last_input_at: Optional[datetime] = None
+    frozen_foreground: Optional[Dict[str, Any]] = None
+    until: float = 0.0
+    low_idle_cycles: int = 0
+
+
 _DIALOG_FOREGROUND_APPS = frozenset(
     {
         "macos-countdown-alert",
@@ -302,6 +316,7 @@ class AgentRunner:
         self._resolved_nonces: Deque[str] = deque(maxlen=RESOLVED_NONCE_HISTORY)
         self._popup: Optional[_PendingPopup] = None
         self._popup_missing_cycles = 0
+        self._input_hold: Optional[_InputHold] = None
         self._resume = _ResumeOffer()
         self._last_state: Optional[str] = None
         self._status_menu = StatusMenuController()
@@ -689,24 +704,40 @@ class AgentRunner:
         return True
 
     def _signals_for_report(self, signals: LocalSignals):
-        """While Activity Check is open, freeze idle baseline so dialog clicks do not
-        look like real work input to the server."""
+        """While Activity Check is open (and shortly after it closes), freeze the
+        idle baseline so dialog clicks / HID resets do not look like real work."""
         last_input_at = signals.last_input_at
         idle_seconds = signals.idle_seconds
         foreground = signals.foreground.to_payload()
         pending = self._popup
-        if pending is None:
-            return last_input_at, idle_seconds, foreground
+        hold = None if pending is not None else self._input_hold
 
-        if pending.frozen_last_input_at is not None:
-            last_input_at = pending.frozen_last_input_at
+        frozen_at = None
+        frozen_fg = None
+        if pending is not None:
+            frozen_at = pending.frozen_last_input_at
+            frozen_fg = pending.frozen_foreground
+        elif hold is not None:
+            frozen_at = hold.frozen_last_input_at
+            frozen_fg = hold.frozen_foreground
+            if monotonic() >= hold.until:
+                if signals.idle_seconds <= _RESUME_IDLE_MAX_SECONDS:
+                    hold.low_idle_cycles += 1
+                    if hold.low_idle_cycles >= _RESUME_IDLE_CYCLES:
+                        self._input_hold = None
+                        return last_input_at, idle_seconds, foreground
+                else:
+                    hold.low_idle_cycles = 0
+
+        if frozen_at is not None:
+            last_input_at = frozen_at
             idle_seconds = max(
-                0.0, (datetime.now(timezone.utc) - pending.frozen_last_input_at).total_seconds()
+                0.0, (datetime.now(timezone.utc) - frozen_at).total_seconds()
             )
 
         app = str(foreground.get("app") or "").strip().lower()
-        if app in _DIALOG_FOREGROUND_APPS or "countdown-alert" in app:
-            foreground = pending.frozen_foreground or {"app": None, "title": None, "url": None}
+        if frozen_fg is not None and (app in _DIALOG_FOREGROUND_APPS or "countdown-alert" in app):
+            foreground = frozen_fg or {"app": None, "title": None, "url": None}
         return last_input_at, idle_seconds, foreground
 
     def _next_delay(self) -> float:
@@ -880,6 +911,7 @@ class AgentRunner:
                     frozen_last_input = datetime.fromisoformat(raw.replace("Z", "+00:00"))
                 except ValueError:
                     frozen_last_input = None
+        self._input_hold = None
         self._popup = _PendingPopup(
             nonce=nonce,
             worker=worker,
@@ -913,6 +945,7 @@ class AgentRunner:
         # landing on the dying dialog in that window has no worker left to
         # report it to.
         self._popup.worker.join(timeout=5.0)
+        self._begin_input_hold(self._popup)
         self._popup = None
         self._popup_missing_cycles = 0
 
@@ -948,9 +981,11 @@ class AgentRunner:
 
         if result is PopupResult.CONTINUE:
             logger.info("User chose to continue working (nonce %s)", pending.nonce)
+            self._input_hold = None
             self._submit(KIND_CONTINUE, {"hostname": hostname, "nonce": pending.nonce})
         elif result is PopupResult.BREAK:
             logger.info("User started a break from the popup (nonce %s)", pending.nonce)
+            self._input_hold = None
             self._submit(
                 KIND_BREAK_START,
                 {"hostname": hostname, "nonce": pending.nonce, "reason": BREAK_REASON_POPUP},
@@ -961,6 +996,7 @@ class AgentRunner:
                 pending.nonce,
                 result.value,
             )
+            self._begin_input_hold(pending)
             self._submit(KIND_CONFIRM, {"hostname": hostname, "nonce": pending.nonce})
         elif result is PopupResult.CANCELLED:
             logger.debug("Popup %s was cancelled by the agent; no reply sent", pending.nonce)
@@ -970,6 +1006,15 @@ class AgentRunner:
                 pending.nonce,
                 outcome.error or "unknown reason",
             )
+
+    def _begin_input_hold(self, pending: _PendingPopup) -> None:
+        if pending.frozen_last_input_at is None and not pending.frozen_foreground:
+            return
+        self._input_hold = _InputHold(
+            frozen_last_input_at=pending.frozen_last_input_at,
+            frozen_foreground=pending.frozen_foreground,
+            until=monotonic() + _POST_POPUP_HOLD_SECONDS,
+        )
 
     # -- break affordance -----------------------------------------------------
 

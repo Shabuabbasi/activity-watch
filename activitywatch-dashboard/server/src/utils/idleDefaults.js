@@ -129,7 +129,7 @@ export const DEFAULT_IDLE_CONFIG = {
   // Aligned with the presence window so a device can never be "idle" and "offline"
   // at the same time.
   offlineThresholdSeconds: ONLINE_WINDOW_MS / 1000,
-  // Confirmed idle sessions close after this long; remaining time is LEFT, not idle.
+  // Confirmed idle sessions close after this long from the popup timeout; remaining time is LEFT, not idle.
   idleMaxSeconds: 1800,
   // Break sessions close after this long; remaining time is LEFT, not break.
   breakMaxSeconds: 3600,

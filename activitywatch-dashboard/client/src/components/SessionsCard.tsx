@@ -126,11 +126,11 @@ export function SessionsCard({
                   return (
                     <tr key={session._id}>
                       <td className="py-3 pr-4">
-                        <div className="font-medium">{formatDateTime(session.startTime)}</div>
+                        <div className="font-medium">{formatDateTime(session.startTime, { seconds: true })}</div>
                         <div className="text-xs text-[var(--color-muted)]">{session.hostname}</div>
                       </td>
                       <td className="py-3 pr-4 text-[var(--color-muted)]">
-                        {session.endTime ? formatDateTime(session.endTime) : "—"}
+                        {session.endTime ? formatDateTime(session.endTime, { seconds: true }) : "—"}
                         {session.endReason && (
                           <div className="text-xs">{END_REASON_LABELS[session.endReason] || session.endReason}</div>
                         )}

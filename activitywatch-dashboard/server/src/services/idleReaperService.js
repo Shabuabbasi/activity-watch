@@ -1,7 +1,8 @@
 import { Device } from "../models/Device.js";
 import { Session } from "../models/Session.js";
 import { ActivityState } from "../models/ActivityState.js";
-import { PRESENCE, presenceFor } from "../utils/presence.js";
+import { PRESENCE, presenceFor, latestAliveAt } from "../utils/presence.js";
+import { ACTIVITY_STATES } from "../utils/idleDefaults.js";
 import { resolveConfig } from "./configService.js";
 import { applySignals, deriveSignalsFromEvents, resolveUserIdForDevice } from "./idleService.js";
 import * as activityStateRepository from "../repositories/activityStateRepository.js";
@@ -89,14 +90,22 @@ async function evaluate({ state, now }) {
 
   const userId = await resolveUserIdForDevice(device);
   const config = await resolveConfig(null);
-  const presence = presenceFor(device.lastSeen, config.offlineThresholdSeconds * 1000, now.getTime());
+  const lastAlive = latestAliveAt(device.lastSeen, state.lastSignalAt);
+  const presence = presenceFor(lastAlive, config.offlineThresholdSeconds * 1000, now.getTime());
 
   // Offline devices are halted without touching the events collection: their time is
   // untracked, and re-reading stale events would only invent input that never happened.
-  const signals =
-    presence === PRESENCE.OFFLINE
-      ? { presence }
-      : { presence, ...(await deriveSignalsFromEvents(device.hostname)) };
+  // Confirmed idle and a pending Activity Check must not treat watcher heartbeats as
+  // keyboard/mouse activity; the agent reports real HID, and this sweep only enforces
+  // the popup timeout and the idle cap.
+  const freezeInput =
+    presence === PRESENCE.OFFLINE ||
+    Boolean(state.popupExpiresAt) ||
+    state.state === ACTIVITY_STATES.CONFIRMED_IDLE ||
+    state.state === ACTIVITY_STATES.BREAK;
+  const signals = freezeInput
+    ? { presence }
+    : { presence, ...(await deriveSignalsFromEvents(device.hostname)) };
 
   await applySignals({ device, userId, signals, now, source: "reaper" });
   return { skipped: false };

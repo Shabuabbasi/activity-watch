@@ -31,6 +31,15 @@ export const INTENTS = {
 
 const NO_POPUP = { popupNonce: null, popupShownAt: null, popupExpiresAt: null };
 
+// Closing Activity Check (or tapping it) resets macOS HIDIdleTime. The next
+// heartbeat then looks like "input just happened" and would cancel idle. Treat
+// lastInputAt inside this window after confirm as the dialog, not a return to work.
+export const POPUP_DISMISS_GRACE_MS = 15_000;
+
+// Agent-reported HID idle must drop this low before we treat it as a return to
+// work. Heartbeats carry no idleSeconds and must never count as activity.
+const RESUME_IDLE_SECONDS = 5;
+
 function ms(value) {
   return value ? new Date(value).getTime() : 0;
 }
@@ -45,12 +54,26 @@ function breakMaxSeconds(config) {
   return Number.isFinite(value) && value > 0 ? value : 3600;
 }
 
-// Confirmed idle starts where the grace period ends, not where input stopped: the
-// first `idleTimeoutSeconds` of inactivity is treated as passive work, and the popup
-// countdown that follows is time the employee was already away.
-function idleStartFrom(lastInputMs, config, nowMs) {
-  const candidate = lastInputMs ? lastInputMs + config.idleTimeoutSeconds * 1000 : nowMs;
-  return new Date(Math.min(candidate, nowMs));
+// Confirmed idle is billed from the Activity Check timeout, not from last input
+// and not from the late tick that notices the expiry.
+function idleStartFrom(state, nowMs) {
+  const expiry = ms(state?.popupExpiresAt);
+  if (expiry) return new Date(Math.min(expiry, nowMs));
+  if (state?.state === ACTIVITY_STATES.CONFIRMED_IDLE && state.stateSince) {
+    return new Date(Math.min(ms(state.stateSince), nowMs));
+  }
+  return new Date(nowMs);
+}
+
+// Keyboard/mouse return. A heartbeat (no idleSeconds) is only proof the agent
+// is alive. Dialog HID inside the grace window is not work.
+function isPhysicalReturn({ lastInputMs, stateSinceMs, idleSeconds, nowMs }) {
+  if (!lastInputMs || !stateSinceMs) return false;
+  if (lastInputMs <= stateSinceMs) return false;
+  if (nowMs - stateSinceMs <= POPUP_DISMISS_GRACE_MS) return false;
+  if (lastInputMs <= stateSinceMs + POPUP_DISMISS_GRACE_MS) return false;
+  if (!Number.isFinite(idleSeconds)) return false;
+  return idleSeconds <= RESUME_IDLE_SECONDS;
 }
 
 export function transition({ state = {}, signals = {}, config, now = new Date(), makeNonce = randomUUID }) {
@@ -62,6 +85,7 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   const hasBreakSession = Boolean(state.activeBreakSessionId);
   const popupPending = Boolean(state.popupExpiresAt);
   const withinHours = isWithinWorkHours(now, signals.schedule);
+  const reportedIdleSeconds = Number.isFinite(signals.idleSeconds) ? Number(signals.idleSeconds) : null;
 
   const next = {
     state: currentState,
@@ -82,6 +106,25 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
       next.stateSince = now;
     }
     return { state: next, commands, changed };
+  };
+
+  const enterConfirmedIdle = (started, reason = "no_response") => {
+    const at = new Date(Math.min(ms(started) || nowMs, nowMs));
+    if (!hasIdleSession) {
+      commands.push({ type: COMMANDS.OPEN_IDLE_SESSION, at, reason });
+    }
+    if (popupPending) {
+      commands.push({
+        type: COMMANDS.DISMISS_POPUP,
+        nonce: state.popupNonce,
+        resolution: "timeout",
+      });
+    }
+    Object.assign(next, NO_POPUP);
+    if (state.lastInputAt) next.lastInputAt = state.lastInputAt;
+    const result = finish(ACTIVITY_STATES.CONFIRMED_IDLE);
+    next.stateSince = at;
+    return result;
   };
 
   const leave = ({ at, idleEndReason, breakEndReason, popupResolution }) => {
@@ -128,27 +171,35 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   // heartbeat instead of accumulating across the gap.
   if (signals.presence === PRESENCE.OFFLINE) {
     const boundary = signals.lastSeenAt ? new Date(signals.lastSeenAt) : now;
-    if (hasIdleSession) {
-      commands.push({
-        type: COMMANDS.CLOSE_IDLE_SESSION,
-        at: boundary,
-        endReason: "offline_gap",
-        status: "closed_offline",
-      });
+    const sessionBegan = ms(state.stateSince) || ms(state.popupExpiresAt);
+    const hasOpenSession = hasIdleSession || hasBreakSession;
+    // lastSeen from before the popup/confirm is stale. Closing there would bill 0s
+    // of idle even though the agent just proved it was alive.
+    if (hasOpenSession && sessionBegan && boundary.getTime() < sessionBegan) {
+      // Fall through and keep evaluating idle / break as if still online.
+    } else {
+      if (hasIdleSession) {
+        commands.push({
+          type: COMMANDS.CLOSE_IDLE_SESSION,
+          at: new Date(Math.max(boundary.getTime(), sessionBegan || boundary.getTime())),
+          endReason: "offline_gap",
+          status: "closed_offline",
+        });
+      }
+      if (hasBreakSession) {
+        commands.push({
+          type: COMMANDS.CLOSE_BREAK_SESSION,
+          at: new Date(Math.max(boundary.getTime(), sessionBegan || boundary.getTime())),
+          endReason: "offline_gap",
+          status: "closed_offline",
+        });
+      }
+      if (popupPending) {
+        commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "offline" });
+      }
+      Object.assign(next, NO_POPUP);
+      return finish(ACTIVITY_STATES.OFFLINE);
     }
-    if (hasBreakSession) {
-      commands.push({
-        type: COMMANDS.CLOSE_BREAK_SESSION,
-        at: boundary,
-        endReason: "offline_gap",
-        status: "closed_offline",
-      });
-    }
-    if (popupPending) {
-      commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "offline" });
-    }
-    Object.assign(next, NO_POPUP);
-    return finish(ACTIVITY_STATES.OFFLINE);
   }
 
   // --- Wake: heartbeats resumed --------------------------------------------------
@@ -179,6 +230,13 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
       breakEndReason: "schedule",
       popupResolution: "schedule",
     });
+  }
+
+  // Activity Check is modal: dialog HID resets must not move the idle baseline
+  // or the timeout would open a 0-second session and the next tick would look
+  // like the employee came back.
+  if (popupPending && state.lastInputAt) {
+    next.lastInputAt = state.lastInputAt;
   }
 
   const lastInputMs = ms(next.lastInputAt) || nowMs;
@@ -241,25 +299,23 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
         Object.assign(next, NO_POPUP);
         return finish(ACTIVITY_STATES.CONFIRMED_IDLE);
       }
-      commands.push({
-        type: COMMANDS.OPEN_IDLE_SESSION,
-        at: idleStartFrom(lastInputMs, config, nowMs),
-        reason: "no_response",
-      });
-      if (popupPending) {
-        commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "timeout" });
-      }
-      Object.assign(next, NO_POPUP);
-      return finish(ACTIVITY_STATES.CONFIRMED_IDLE);
+      return enterConfirmedIdle(idleStartFrom(state, nowMs));
     }
 
     default:
       break;
   }
 
-  // LEFT: heartbeats do not resume tracking. Fresh input inside work hours does.
+  // LEFT: heartbeats do not resume tracking. Keyboard/mouse inside work hours does.
   if (effectiveState === ACTIVITY_STATES.LEFT) {
-    if (lastInputMs > ms(state.stateSince)) {
+    if (
+      isPhysicalReturn({
+        lastInputMs,
+        stateSinceMs: ms(state.stateSince),
+        idleSeconds: reportedIdleSeconds,
+        nowMs,
+      })
+    ) {
       effectiveState = ACTIVITY_STATES.WORKING;
     } else {
       if (popupPending) {
@@ -273,6 +329,7 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   // --- Break persists until Resume, cap, sign-out, or true offline ---------------
   // Input during a break must not end it; the employee decides when they are back.
   // Screen lock / display off is not a signal — heartbeats keep the break open.
+  // The confirmed-idle 30-minute cap does not apply here.
   if (effectiveState === ACTIVITY_STATES.BREAK) {
     const breakStartedMs = ms(state.stateSince) || nowMs;
     const capAt = breakStartedMs + breakMaxSeconds(config) * 1000;
@@ -293,23 +350,13 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   const idleSeconds = Math.max(0, (nowMs - lastInputMs) / 1000);
 
   // --- Automatic return from confirmed idle ---------------------------------------
-  // Any input ends the idle session immediately, with no second popup and no
-  // interaction required. The session itself is capped at idleMaxSeconds.
+  // Keyboard/mouse ends the session at the input timestamp. Heartbeats do not.
+  // The session is capped at idleMaxSeconds from the popup timeout.
   if (effectiveState === ACTIVITY_STATES.CONFIRMED_IDLE) {
-    if (lastInputMs > ms(state.stateSince)) {
-      if (hasIdleSession) {
-        commands.push({
-          type: COMMANDS.CLOSE_IDLE_SESSION,
-          at: new Date(lastInputMs),
-          endReason: "input_resumed",
-          status: "ended",
-        });
-      }
-      Object.assign(next, NO_POPUP);
-      return finish(ACTIVITY_STATES.WORKING);
-    }
-    const idleStarted = idleStartFrom(lastInputMs, config, nowMs);
-    const capAt = idleStarted.getTime() + idleMaxSeconds(config) * 1000;
+    const idleStarted = idleStartFrom(state, nowMs);
+    const startedMs = idleStarted.getTime();
+    const capAt = startedMs + idleMaxSeconds(config) * 1000;
+
     if (nowMs >= capAt) {
       return leave({
         at: new Date(Math.min(capAt, nowMs)),
@@ -318,6 +365,29 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
         popupResolution: "cap",
       });
     }
+
+    if (
+      isPhysicalReturn({
+        lastInputMs,
+        stateSinceMs: startedMs,
+        idleSeconds: reportedIdleSeconds,
+        nowMs,
+      })
+    ) {
+      const endedAt = new Date(Math.min(lastInputMs, capAt));
+      if (hasIdleSession) {
+        commands.push({
+          type: COMMANDS.CLOSE_IDLE_SESSION,
+          at: endedAt,
+          endReason: "input_resumed",
+          status: "ended",
+        });
+      }
+      Object.assign(next, NO_POPUP);
+      return finish(ACTIVITY_STATES.WORKING);
+    }
+
+    if (state.lastInputAt) next.lastInputAt = state.lastInputAt;
     if (!hasIdleSession) {
       commands.push({
         type: COMMANDS.OPEN_IDLE_SESSION,
@@ -336,14 +406,7 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
     if (nowMs >= ms(state.popupExpiresAt)) {
       // Server-authoritative confirmation: a popup that was never seen (screen off,
       // display asleep, machine locked) still resolves to confirmed idle.
-      commands.push({
-        type: COMMANDS.OPEN_IDLE_SESSION,
-        at: idleStartFrom(lastInputMs, config, nowMs),
-        reason: "no_response",
-      });
-      commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "timeout" });
-      Object.assign(next, NO_POPUP);
-      return finish(ACTIVITY_STATES.CONFIRMED_IDLE);
+      return enterConfirmedIdle(idleStartFrom(state, nowMs));
     }
     return finish(ACTIVITY_STATES.POSSIBLE_IDLE);
   }
@@ -365,17 +428,21 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   if (reading) return finish(ACTIVITY_STATES.PASSIVE_WORK);
 
   if (!config.popupEnabled) {
-    commands.push({
-      type: COMMANDS.OPEN_IDLE_SESSION,
-      at: idleStartFrom(lastInputMs, config, nowMs),
-      reason: "popup_disabled",
-    });
-    return finish(ACTIVITY_STATES.CONFIRMED_IDLE);
+    return enterConfirmedIdle(new Date(nowMs), "popup_disabled");
   }
 
-  // Anti-spam guard: never re-prompt within one idle timeout of the previous prompt.
+  // Anti-spam: do not show a second prompt immediately. An unanswered first prompt
+  // whose countdown has elapsed still confirms idle — it must not sit in
+  // possible_idle without a session.
   const promptedRecently =
     next.lastPopupAt && nowMs - ms(next.lastPopupAt) < config.idleTimeoutSeconds * 1000;
+  if (promptedRecently && !suppressPopup) {
+    const expectedExpiry = ms(next.lastPopupAt) + config.popupCountdownSeconds * 1000;
+    if (nowMs >= expectedExpiry) {
+      return enterConfirmedIdle(new Date(Math.min(expectedExpiry, nowMs)));
+    }
+    return finish(ACTIVITY_STATES.POSSIBLE_IDLE);
+  }
   if (suppressPopup || promptedRecently) {
     return finish(ACTIVITY_STATES.POSSIBLE_IDLE);
   }

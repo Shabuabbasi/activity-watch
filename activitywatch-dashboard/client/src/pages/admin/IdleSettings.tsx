@@ -67,7 +67,7 @@ const NUMERIC_FIELDS: Array<{ field: NumericField; label: string; min: number; m
     label: "Idle maximum",
     min: 60,
     max: 28800,
-    help: "A confirmed idle session closes after this long. Remaining time is Left / untracked, not idle.",
+    help: "Confirmed idle is counted from the activity check timeout, for at most this long. Then Left / untracked. Breaks use the break maximum instead.",
   },
   {
     field: "breakMaxSeconds",
@@ -426,9 +426,9 @@ function PolicyFlow({ values }: { values: FieldValues }) {
   const steps: Array<{ label: string; tone: BadgeTone; caption: string }> = [
     { label: "Active", tone: "success", caption: "input detected" },
     { label: "Possibly idle", tone: "warning", caption: `after ${formatDuration(passive)}` },
-    { label: "Activity check", tone: "info", caption: `at ${formatDuration(idle)} total` },
-    { label: "Confirmed idle", tone: "danger", caption: `no answer in ${formatDuration(countdown)}` },
-    { label: "Left", tone: "offline", caption: `idle cap ${formatDuration(Number(values.idleMaxSeconds) || 0)}` },
+    { label: "Activity check", tone: "info", caption: `at ${formatDuration(idle)} · ${formatDuration(countdown)} to answer` },
+    { label: "Confirmed idle", tone: "danger", caption: `starts when check times out; cap ${formatDuration(Number(values.idleMaxSeconds) || 0)}` },
+    { label: "Left", tone: "offline", caption: "untracked after the idle cap" },
   ];
 
   return (
