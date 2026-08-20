@@ -409,6 +409,8 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private let window: NSWindow
     private let card = NSView()
     private let cardStack = NSStackView()
+    private let outerStack = NSStackView()
+    private let formWidth: CGFloat = contentWidth - (outerPadding * 2)
 
     private let heading = NSTextField(labelWithString: "Sign in")
     private let nameRow = FieldRow(caption: "Full name", placeholder: "Your name")
@@ -436,9 +438,11 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private var policyResolved = false
 
     override init() {
+        // Same chrome employees get on Windows: close / minimize / zoom, with
+        // the form staying centered when the window is resized or maximized.
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: contentWidth, height: 560),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -458,6 +462,8 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         window.isMovableByWindowBackground = true
         window.backgroundColor = colorBg
         window.isReleasedWhenClosed = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.minSize = NSSize(width: contentWidth, height: 420)
         window.delegate = self
         window.center()
 
@@ -477,26 +483,39 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         let header = buildHeader()
         buildCard()
 
-        let outer = NSStackView(views: [header, card])
-        outer.orientation = .vertical
-        outer.alignment = .leading
-        outer.spacing = 20
-        outer.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(outer)
+        outerStack.orientation = .vertical
+        outerStack.alignment = .leading
+        outerStack.spacing = 20
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        outerStack.addArrangedSubview(header)
+        outerStack.addArrangedSubview(card)
+        root.addSubview(outerStack)
 
         toast.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(toast)
 
         NSLayoutConstraint.activate([
-            outer.topAnchor.constraint(equalTo: root.topAnchor, constant: titlebarInset),
-            outer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: outerPadding),
-            outer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -outerPadding),
-            card.widthAnchor.constraint(equalTo: outer.widthAnchor),
-            header.widthAnchor.constraint(equalTo: outer.widthAnchor),
+            outerStack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            outerStack.centerYAnchor.constraint(equalTo: root.centerYAnchor, constant: titlebarInset / 2),
+            outerStack.widthAnchor.constraint(equalToConstant: formWidth),
+            outerStack.leadingAnchor.constraint(
+                greaterThanOrEqualTo: root.leadingAnchor, constant: outerPadding
+            ),
+            outerStack.trailingAnchor.constraint(
+                lessThanOrEqualTo: root.trailingAnchor, constant: -outerPadding
+            ),
+            outerStack.topAnchor.constraint(
+                greaterThanOrEqualTo: root.topAnchor, constant: titlebarInset
+            ),
+            outerStack.bottomAnchor.constraint(
+                lessThanOrEqualTo: root.bottomAnchor, constant: -outerPadding
+            ),
+            card.widthAnchor.constraint(equalTo: outerStack.widthAnchor),
+            header.widthAnchor.constraint(equalTo: outerStack.widthAnchor),
 
             toast.topAnchor.constraint(equalTo: root.topAnchor, constant: titlebarInset),
-            toast.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: outerPadding),
-            toast.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -outerPadding),
+            toast.centerXAnchor.constraint(equalTo: outerStack.centerXAnchor),
+            toast.widthAnchor.constraint(equalTo: outerStack.widthAnchor),
         ])
     }
 
@@ -639,8 +658,24 @@ final class LoginController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         }
 
         window.layoutIfNeeded()
-        let height = cardStack.fittingSize.height + 40 + 44 + titlebarInset + (outerPadding * 2) + 20
-        window.setContentSize(NSSize(width: contentWidth, height: height))
+        // Keep the form height as a floor so Sign in ↔ Register never clips, but
+        // do not shrink a maximized / user-resized window back to the dialog size.
+        let formHeight =
+            cardStack.fittingSize.height + 40 + 44 + titlebarInset + (outerPadding * 2) + 20
+        let minHeight = max(420, formHeight)
+        window.minSize = NSSize(width: contentWidth, height: minHeight)
+        if !window.styleMask.contains(.fullScreen),
+           window.isZoomed == false {
+            let current = window.contentRect(forFrameRect: window.frame).size
+            if current.width < contentWidth || current.height < minHeight {
+                window.setContentSize(
+                    NSSize(
+                        width: max(current.width, 720),
+                        height: max(current.height, minHeight)
+                    )
+                )
+            }
+        }
         window.makeFirstResponder((registering ? nameRow : emailRow).field)
     }
 

@@ -687,6 +687,7 @@ cd aw-server-rust && cargo test
 
 | Document | When to use it |
 |---|---|
+| [USER_GUIDE.md](./USER_GUIDE.md) | Employee and admin how-to (install, sign-in, Activity Check, dashboard) |
 | [GETTING_STARTED.md](./GETTING_STARTED.md) | Run upstream ActivityWatch locally |
 | [PROJECT_SUMMARY.md](./PROJECT_SUMMARY.md) | Deep technical inventory of every module |
 | [activitywatch-dashboard/README.md](./activitywatch-dashboard/README.md) | Dashboard architecture, idle maths, API list |
