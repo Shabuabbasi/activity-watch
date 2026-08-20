@@ -1,12 +1,17 @@
-// Menu-bar status item for the Sterlings Works agent.
+// Menu-bar status item for the Sterlings Works / Sterlings Watch agent.
 //
 // argv[1] = absolute path to session-status.json (written by the Python agent).
 // This helper is started unconditionally as soon as the agent starts, whether
 // or not an employee is signed in yet, so it is always available as the one
 // place to interact with the agent. Sign out writes logout-request next to
-// that file; not-signed-in Sign in writes signin-request; Quit Sterlings Agent
-// writes quit-request after confirmation; the agent's ~1s polling loop consumes
-// any of them.
+// that file; not-signed-in Sign in writes signin-request; Quit writes
+// quit-request after confirmation; the agent's ~1s polling loop consumes any
+// of them.
+//
+// When assets/brand.json is present (Sterlings Watch DMG only), the menu uses
+// the product name + menu-bar logo and always offers Quit. Without brand.json
+// (classic ActivityWatch.dmg), behavior stays: title "SW", Quit gated by
+// allowUserQuit from session-status.json.
 //
 // Build:
 //   swiftc -O -o bin/macos-status-menu macos_status_menu.swift \
@@ -24,19 +29,70 @@ let logoutPath = (statusPath as NSString).deletingLastPathComponent + "/logout-r
 let signinPath = (statusPath as NSString).deletingLastPathComponent + "/signin-request"
 let quitPath = (statusPath as NSString).deletingLastPathComponent + "/quit-request"
 
+struct BrandConfig {
+    let name: String
+    let alwaysQuit: Bool
+    let menuLogo: String?
+
+    static let classic = BrandConfig(name: "Sterlings Works", alwaysQuit: false, menuLogo: nil)
+
+    static func load() -> BrandConfig {
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let assets = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("assets")
+        let brandURL = assets.appendingPathComponent("brand.json")
+        guard
+            let data = try? Data(contentsOf: brandURL),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return .classic
+        }
+        let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let logo = json["menuLogo"] as? String
+        return BrandConfig(
+            name: (name?.isEmpty == false) ? name! : "Sterlings Watch",
+            alwaysQuit: (json["alwaysQuit"] as? Bool) ?? true,
+            menuLogo: logo
+        )
+    }
+
+    func logoURL() -> URL? {
+        guard let menuLogo, !menuLogo.isEmpty else { return nil }
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let url = exe.deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("assets")
+            .appendingPathComponent(menuLogo)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+}
+
 final class StatusController: NSObject {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var timer: Timer?
+    private let brand = BrandConfig.load()
 
     override init() {
         super.init()
-        if let button = item.button {
-            button.title = "SW"
-            button.toolTip = "Sterlings Works"
-        }
+        applyMenuBarAppearance()
         rebuildMenu(status: readStatus())
         timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.rebuildMenu(status: self?.readStatus() ?? [:])
+        }
+    }
+
+    private func applyMenuBarAppearance() {
+        guard let button = item.button else { return }
+        button.toolTip = brand.name
+        if let logoURL = brand.logoURL(), let image = NSImage(contentsOf: logoURL) {
+            let size = NSSize(width: 18, height: 18)
+            image.size = size
+            image.isTemplate = false
+            button.image = image
+            button.imagePosition = .imageOnly
+            button.title = ""
+        } else {
+            button.image = nil
+            button.title = "SW"
         }
     }
 
@@ -52,7 +108,7 @@ final class StatusController: NSObject {
         let email = (status["userEmail"] as? String) ?? ""
         let name = (status["userName"] as? String) ?? ""
         let signedIn = (status["signedIn"] as? Bool) ?? !email.isEmpty
-        let allowUserQuit = (status["allowUserQuit"] as? Bool) ?? false
+        let allowUserQuit = brand.alwaysQuit || ((status["allowUserQuit"] as? Bool) ?? false)
 
         if signedIn {
             let label = name.isEmpty ? (email.isEmpty ? "Signed in" : "Signed in as \(email)") : "Signed in as \(name)"
@@ -103,7 +159,7 @@ final class StatusController: NSObject {
         if allowUserQuit {
             menu.addItem(NSMenuItem.separator())
             let quitItem = NSMenuItem(
-                title: "Quit Sterlings Agent…",
+                title: "Quit \(brand.name)…",
                 action: #selector(quitAgent),
                 keyEquivalent: ""
             )
@@ -114,8 +170,8 @@ final class StatusController: NSObject {
         item.menu = menu
         if let button = item.button {
             button.toolTip = signedIn
-                ? (email.isEmpty ? "Sterlings Works" : "Sterlings Works — \(email)")
-                : "Sterlings Works — not signed in"
+                ? (email.isEmpty ? brand.name : "\(brand.name) — \(email)")
+                : "\(brand.name) — not signed in"
         }
     }
 
@@ -145,9 +201,9 @@ final class StatusController: NSObject {
 
     @objc private func quitAgent() {
         let alert = NSAlert()
-        alert.messageText = "Quit Sterlings Agent?"
+        alert.messageText = "Quit \(brand.name)?"
         alert.informativeText =
-            "Tracking will stop until you log in again. The application will not be uninstalled."
+            "The agent will sign out and stop until you open \(brand.name) again. Tracking modules may keep running until you quit them or log out."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Cancel")

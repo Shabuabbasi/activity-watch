@@ -29,6 +29,8 @@ CONFIG_DIR="${HOME}/Library/Application Support/activitywatch/aw-server"
 CONFIG_FILE="${CONFIG_DIR}/aw-server.toml"
 
 APP_CANDIDATES=(
+  "/Applications/SterlingsWatch.app"
+  "${HOME}/Applications/SterlingsWatch.app"
   "/Applications/ActivityWatch.app"
   "${HOME}/Applications/ActivityWatch.app"
 )
@@ -220,17 +222,22 @@ if [[ -n "${APP:-}" ]]; then
     done
   fi
 
-  echo "==> Opening ActivityWatch.app now"
+  echo "==> Opening app now"
   open -a "$APP" 2>/dev/null || open "$APP" 2>/dev/null || true
+fi
+
+APP_LABEL="ActivityWatch"
+if [[ "${APP:-}" == *SterlingsWatch.app ]]; then
+  APP_LABEL="Sterlings Watch"
 fi
 
 echo
 echo "Next steps:"
-echo "  1. Confirm the AW menu-bar icon appears (ActivityWatch auto-starts at login)."
+echo "  1. Confirm the menu-bar icon appears (${APP_LABEL} auto-starts at login)."
 echo "  2. Grant Accessibility (and Screen Recording if prompted) under"
 echo "     System Settings → Privacy & Security."
 echo "  3. On first launch the desktop agent asks the employee to sign in."
-echo "     After sign-in the SW menu (Sign out / Open Dashboard) appears."
+echo "     After sign-in use Sign out / Open Dashboard / Quit from that menu."
 echo "  4. Confirm the device appears under Admin → Devices with the employee name."
 echo "  5. Service logs:"
 echo "       tail -f ~/Library/Logs/sterlings-idle-agent.log"

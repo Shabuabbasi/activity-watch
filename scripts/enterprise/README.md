@@ -123,9 +123,35 @@ Then configure ingest:
 
 Allow **Accessibility** under System Settings → Privacy & Security.
 
-### B) Rebuild enterprise DMG (fixed wrapper — recommended)
+### B2) Sterlings Watch DMG (branded — recommended for employees)
 
-Puts `aw-qt` in `Contents/MacOS/` (real bundle executable, not a bash launcher):
+Produces **`dist/SterlingsWatch.dmg`** only. Does **not** overwrite `ActivityWatch.dmg`.
+
+- Finder name: **Sterlings Watch**
+- One menu-bar icon (logo) with Sign in / Sign out / Open Dashboard / Quit
+- Classic AW tray icon hidden
+
+```bash
+cd /path/to/activity-watch
+chmod +x scripts/enterprise/make-sterlings-watch-dmg.sh
+# Needs dist/activitywatch from a prior package build:
+SKIP_DMG=1 ./scripts/enterprise/build-mac.sh   # if zip not built yet
+# After changing aw-qt/trayicon.py, rebuild the tray binary so the AW icon hides:
+#   source .venv/bin/activate && REBUILD_AW_QT=1 ./scripts/enterprise/make-sterlings-watch-dmg.sh
+./scripts/enterprise/make-sterlings-watch-dmg.sh
+```
+
+Install test:
+
+```bash
+open dist/SterlingsWatch.dmg
+# double-click Setup Sterlings Watch.command
+```
+
+### B) Rebuild enterprise DMG (fixed wrapper — classic ActivityWatch)
+
+Puts `aw-qt` in `Contents/MacOS/` (real bundle executable, not a bash launcher).
+Still produces **`ActivityWatch.dmg`** (unchanged path).
 
 ```bash
 cd /path/to/activity-watch
@@ -200,7 +226,8 @@ Manual reconfigure:
 | File | Purpose |
 |------|---------|
 | `build-mac.sh` | Build Mac zip |
-| `make-dmg-from-zip.sh` | Wrap zip folder into `.app` + `.dmg` (bundles popup agent) |
+| `make-dmg-from-zip.sh` | Wrap zip folder into ActivityWatch `.app` + `.dmg` (classic) |
+| `make-sterlings-watch-dmg.sh` | Branded **Sterlings Watch** `.app` + `.dmg` (logo menu, Quit, hidden AW tray) |
 | `build-windows.ps1` | Build Windows zip + `sterlingsworks-agent-setup.exe` |
 | `sterlingsworks-setup.iss` | Inno Setup script (branded Windows installer) |
 | `postinstall-mac.sh` | Configure Mac ingest URL **and** install popup agent |

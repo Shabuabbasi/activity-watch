@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .brand import always_allow_quit
 from .config import state_dir
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,9 @@ def write_session_status(
     data_dir: Optional[Path] = None,
 ) -> Path:
     path = session_status_path(data_dir)
+    # Sterlings Watch branded builds always expose Quit in the menu bar.
+    if always_allow_quit():
+        allow_user_quit = True
     payload: Dict[str, Any] = {
         "signedIn": signed_in,
         "allowUserQuit": allow_user_quit,

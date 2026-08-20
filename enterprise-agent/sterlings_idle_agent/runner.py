@@ -412,7 +412,9 @@ class AgentRunner:
         break the main loop."""
         if not consume_quit_request(self._config.data_dir):
             return True
-        if not self._allow_user_quit:
+        from .brand import always_allow_quit
+
+        if not self._allow_user_quit and not always_allow_quit():
             logger.warning("Quit requested but allowUserQuit is false; ignoring")
             return True
 
