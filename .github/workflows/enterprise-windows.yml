@@ -63,7 +63,7 @@ jobs:
           esac
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ github.event.inputs.python_version }}
 
