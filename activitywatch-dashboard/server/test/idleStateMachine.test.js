@@ -483,7 +483,7 @@ test("confirmed idle from days ago with no heartbeats becomes offline untracked"
   assert.equal(commandOf(result, COMMANDS.CLOSE_IDLE_SESSION).status, "closed_offline");
 });
 
-test("going offline closes an open break at the last heartbeat", () => {
+test("going offline keeps an open break and stays on break", () => {
   const lastSeenAt = agoSeconds(400);
   const result = run({
     state: {
@@ -494,10 +494,9 @@ test("going offline closes an open break at the last heartbeat", () => {
     signals: { presence: PRESENCE.OFFLINE, lastSeenAt },
   });
 
-  assert.equal(result.state.state, ACTIVITY_STATES.OFFLINE);
-  const closed = commandOf(result, COMMANDS.CLOSE_BREAK_SESSION);
-  assert.equal(closed.at.getTime(), lastSeenAt.getTime());
-  assert.equal(closed.status, "closed_offline");
+  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
+  assert.ok(!typesOf(result).includes(COMMANDS.CLOSE_BREAK_SESSION));
+  assert.deepEqual(result.commands, []);
 });
 
 test("an offline gap never opens an idle session", () => {
@@ -829,7 +828,7 @@ test("break continues while heartbeats keep arriving (screen lock / display off)
   assert.deepEqual(result.commands, []);
 });
 
-test("true offline during break still closes the break as offline", () => {
+test("true offline during break keeps the break open until resume or cap", () => {
   const lastSeenAt = agoSeconds(400);
   const result = run({
     state: {
@@ -840,8 +839,41 @@ test("true offline during break still closes the break as offline", () => {
     signals: { presence: PRESENCE.OFFLINE, lastSeenAt },
   });
 
-  assert.equal(result.state.state, ACTIVITY_STATES.OFFLINE);
-  assert.equal(commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).status, "closed_offline");
+  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
+  assert.ok(!typesOf(result).includes(COMMANDS.CLOSE_BREAK_SESSION));
+});
+
+test("break cap still applies while the device is offline (asleep)", () => {
+  const started = agoSeconds(CONFIG.breakMaxSeconds + 30);
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.BREAK,
+      stateSince: started,
+      activeBreakSessionId: "break-1",
+    },
+    signals: { presence: PRESENCE.OFFLINE, lastSeenAt: agoSeconds(400), lastInputAt: started },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.LEFT);
+  assert.equal(commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).endReason, "cap");
+  assert.equal(
+    commandOf(result, COMMANDS.CLOSE_BREAK_SESSION).at.getTime(),
+    started.getTime() + CONFIG.breakMaxSeconds * 1000
+  );
+});
+
+test("waking with an open break restores BREAK not WORKING", () => {
+  const result = run({
+    state: {
+      state: ACTIVITY_STATES.OFFLINE,
+      stateSince: agoSeconds(600),
+      activeBreakSessionId: "break-1",
+    },
+    signals: { lastInputAt: agoSeconds(700) },
+  });
+
+  assert.equal(result.state.state, ACTIVITY_STATES.BREAK);
+  assert.ok(!typesOf(result).includes(COMMANDS.CLOSE_BREAK_SESSION));
 });
 
 test("waking after work hours becomes LEFT not WORKING", () => {

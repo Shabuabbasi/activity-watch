@@ -126,8 +126,9 @@ Notes:
 
 - Moving the mouse or typing while in confirmed idle brings you back to working immediately.
 - A break does **not** end when you type or move the mouse. Click **Resume Work** when you are back.
+- Sleeping the laptop or losing Wi‑Fi does **not** end a break. The break keeps counting until you **Resume Work**, hit the break time limit (default 1 hour), sign out, or the work day ends.
+- Confirmed idle is different: if the device goes offline while idle, that idle session closes at the last heartbeat; time asleep is untracked.
 - If the screen is locked or the monitor is off but the computer is still awake, the check may still run on the server even if you cannot see the popup.
-- Sleeping the laptop, closing the lid, or losing network puts the device **offline**. Offline time is untracked — it is not counted as idle or as working time.
 
 ### 3.5 Your web dashboard
 

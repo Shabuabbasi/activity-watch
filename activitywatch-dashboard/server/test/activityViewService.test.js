@@ -62,6 +62,24 @@ test("a reaper timestamp does not keep a dead device idle", () => {
   assert.equal(view.activityState, "offline");
 });
 
+test("an intentional break stays visible as break while the device is offline", () => {
+  const now = new Date("2026-08-19T10:00:00.000Z");
+  const view = buildActivityView({
+    config: DEFAULT_IDLE_CONFIG,
+    now,
+    state: {
+      state: "break",
+      activeBreakSessionId: "break-1",
+      lastSignalAt: new Date("2026-08-19T09:50:00.000Z"),
+      lastSignalSource: "agent",
+    },
+    device: { lastSeen: new Date("2026-08-19T09:50:00.000Z") },
+  });
+  assert.equal(view.presence, "offline");
+  assert.equal(view.activityState, "break");
+  assert.equal(view.onBreak, true);
+});
+
 test("a recent agent heartbeat stays online even if lastSeen was rewound by a stale ingest event", () => {
   const now = new Date("2026-08-19T10:00:00.000Z");
   const view = buildActivityView({

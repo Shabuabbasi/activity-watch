@@ -15,7 +15,7 @@ const KINDS: Record<SessionKind, { title: string; path: string; note: string }> 
   idle: {
     title: "Idle sessions",
     path: "/api/idle/sessions",
-    note: "Only confirmed idle time is deducted from working time. Sessions closed at an offline boundary cover time the device was not reporting, which is untracked rather than idle.",
+    note: "Only confirmed idle time is deducted from working time. Idle sessions closed at an offline boundary cover time the device stopped reporting (sleep / network loss); that gap is untracked rather than idle. Intentional breaks stay open across sleep until Resume Work or the break cap.",
   },
   break: {
     title: "Break sessions",

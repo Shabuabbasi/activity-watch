@@ -165,9 +165,10 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
   }
 
   // --- Offline: halt the machine -------------------------------------------------
-  // No heartbeats means sleep / lid close / network loss / agent killed. That gap is
-  // untracked time, so nothing is opened and everything open is closed at the last
-  // heartbeat instead of accumulating across the gap.
+  // No heartbeats means sleep / lid close / network loss / agent killed.
+  // Confirmed idle closes at the last heartbeat (that gap is untracked).
+  // Intentional breaks stay open across sleep until Resume Work, breakMaxSeconds
+  // cap, logout, or end of scheduled hours — otherwise lunch ends when Wi‑Fi drops.
   if (signals.presence === PRESENCE.OFFLINE) {
     const boundary = signals.lastSeenAt ? new Date(signals.lastSeenAt) : now;
     const sessionBegan = ms(state.stateSince) || ms(state.popupExpiresAt);
@@ -181,6 +182,13 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
       hasOpenSession && closeWouldBeEmpty && nowMs - sessionBegan < staleConfirmGraceMs;
     if (recentlyConfirmed) {
       // Fall through and keep evaluating idle / break as if still online.
+    } else if (hasBreakSession && !hasIdleSession) {
+      // On break with no idle session: dismiss any stale popup, then fall through
+      // so break persistence / cap still run while the laptop sleeps.
+      if (popupPending) {
+        commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "offline" });
+      }
+      Object.assign(next, NO_POPUP);
     } else {
       if (hasIdleSession) {
         commands.push({
@@ -190,26 +198,24 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
           status: "closed_offline",
         });
       }
-      if (hasBreakSession) {
-        commands.push({
-          type: COMMANDS.CLOSE_BREAK_SESSION,
-          at: new Date(Math.max(boundary.getTime(), sessionBegan || boundary.getTime())),
-          endReason: "offline_gap",
-          status: "closed_offline",
-        });
-      }
       if (popupPending) {
         commands.push({ type: COMMANDS.DISMISS_POPUP, nonce: state.popupNonce, resolution: "offline" });
       }
       Object.assign(next, NO_POPUP);
-      return finish(ACTIVITY_STATES.OFFLINE);
+      // Break + idle open together is unusual; prefer keeping the intentional break.
+      if (hasBreakSession) {
+        // Fall through to break handling / cap after closing idle.
+      } else {
+        return finish(ACTIVITY_STATES.OFFLINE);
+      }
     }
   }
 
   // --- Wake: heartbeats resumed --------------------------------------------------
-  // The machine restarts from WORKING and the input baseline is reset, because how
-  // long the machine slept says nothing about when the employee last touched it.
-  // No popup is shown on the wake tick. Outside scheduled hours, wake is LEFT.
+  // Without an open break, restart from WORKING and reset the input baseline —
+  // sleep duration says nothing about when the employee last touched the machine.
+  // An open break survives sleep; wake restores BREAK so Resume Work still applies.
+  // No popup on the wake tick. Outside scheduled hours, wake is LEFT.
   let suppressPopup = false;
   let effectiveState = currentState;
   if (currentState === ACTIVITY_STATES.OFFLINE) {
@@ -218,11 +224,21 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
     }
     Object.assign(next, NO_POPUP);
     if (!withinHours) {
-      return finish(ACTIVITY_STATES.LEFT);
+      return leave({
+        at: scheduleLeaveAt(now, signals.schedule),
+        idleEndReason: "schedule",
+        breakEndReason: "schedule",
+        popupResolution: "schedule",
+      });
     }
     next.lastInputAt = now;
-    effectiveState = ACTIVITY_STATES.WORKING;
+    effectiveState = hasBreakSession ? ACTIVITY_STATES.BREAK : ACTIVITY_STATES.WORKING;
     suppressPopup = true;
+  }
+
+  // Offline + intentional break: treat as still on break for cap / resume paths.
+  if (signals.presence === PRESENCE.OFFLINE && hasBreakSession) {
+    effectiveState = ACTIVITY_STATES.BREAK;
   }
 
   // Scheduled hours: before start or at/after end, attendance is LEFT / untracked.
@@ -330,9 +346,10 @@ export function transition({ state = {}, signals = {}, config, now = new Date(),
     }
   }
 
-  // --- Break persists until Resume, cap, sign-out, or true offline ---------------
+  // --- Break persists until Resume, cap, sign-out, or end of work hours ----------
   // Input during a break must not end it; the employee decides when they are back.
-  // Screen lock / display off is not a signal — heartbeats keep the break open.
+  // Sleep / lid close / Wi‑Fi drop also must not end it — the break stays open
+  // (and keeps accumulating) until Resume Work or breakMaxSeconds.
   // The confirmed-idle 30-minute cap does not apply here.
   if (effectiveState === ACTIVITY_STATES.BREAK) {
     const breakStartedMs = ms(state.stateSince) || nowMs;

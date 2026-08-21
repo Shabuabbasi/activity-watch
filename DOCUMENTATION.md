@@ -213,7 +213,8 @@ Activity Check — “Are you still working?”
   └─ no answer in 60s  → CONFIRMED_IDLE   (IdleSession, reason no_response)
 
 CONFIRMED_IDLE  — any input → WORKING immediately (session closed at input time)
-BREAK           — persists until “Resume Work”; input does not end it
+BREAK           — persists until “Resume Work”, break cap, logout, or end of work hours
+                  (sleep / Wi‑Fi drop does **not** end a break; confirmed idle still closes offline)
 ```
 
 Confirmed idle is timed from the Activity Check timeout, so the idle timeout plus the popup countdown are never billed as idle. Confirmed idle then lasts at most `idleMaxSeconds` (30 minutes by default); keyboard/mouse activity ends it earlier. Heartbeats do not count as work.
@@ -223,8 +224,8 @@ Confirmed idle is timed from the Activity Check timeout, so the idle timeout plu
 | Situation | Heartbeats | Result |
 |---|---|---|
 | Monitor off / locked, machine **awake** | still arriving | Idle machine runs. Popup may be invisible; the **server sweeper** still confirms idle when the countdown expires. |
-| Sleep, lid closed, agent killed, network loss | stop | Device goes `offline`. **Not idle.** Open idle/break sessions close at `Device.lastSeen` with `status: closed_offline`. |
-| Wake | resume | Back to `online` + `WORKING`. No popup on wake. |
+| Sleep, lid closed, agent killed, network loss | stop | Device goes `offline`. **Confirmed idle** closes at `Device.lastSeen` (`closed_offline`). **Intentional breaks stay open** across the gap until Resume Work, `breakMaxSeconds` cap, logout, or end of work hours. |
+| Wake | resume | Back to `online`. If a break is still open → `BREAK` (Resume Work still required). Otherwise → `WORKING`. No popup on wake. |
 
 Offline gaps are untracked: neither working time nor idle time.
 

@@ -35,9 +35,13 @@ export function buildActivityView({ state = {}, device = null, config, now = new
 
   // Stale ActivityState documents can still say confirmed_idle days after the Mac
   // went dark. That time is untracked — never Idle — once heartbeats have stopped.
+  // Intentional breaks are the exception: they survive sleep/offline until Resume
+  // Work or the break cap, so keep showing `break` while presence is offline.
   let activityState = state.state || ACTIVITY_STATES.WORKING;
   if (presence === PRESENCE.OFFLINE) {
-    activityState = ACTIVITY_STATES.OFFLINE;
+    const onBreak =
+      state.state === ACTIVITY_STATES.BREAK || Boolean(state.activeBreakSessionId);
+    activityState = onBreak ? ACTIVITY_STATES.BREAK : ACTIVITY_STATES.OFFLINE;
   }
 
   return {
