@@ -23,7 +23,7 @@
     "json-2-csv": "^5.5.11",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.8.0",
-    "pdfkit": "^0.19.1",
+    "pdfkit": "^0.20.1",
     "socket.io": "^4.8.3",
     "zod": "^4.4.3"
   },
